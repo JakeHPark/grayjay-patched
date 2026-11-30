@@ -117,6 +117,10 @@ jobs:
           curl -fL \
             "https://github.com/user-attachments/files/26777816/finite-scroll.patch" \
             -o patches/003-disable-infinite-scroll.patch
+
+          curl -fL \
+            "https://github.com/futo-org/grayjay-android/pull/3560.patch" \
+            -o patches/004-change-download-directory.patch
       - name: Apply patches
         shell: bash
         run: |
@@ -247,6 +251,9 @@ jobs:
 
           3. Disable infinite scroll
              https://github.com/user-attachments/files/26777816/finite-scroll.patch
+
+          4. Change download directory
+             https://github.com/futo-org/grayjay-android/pull/3560.patch
           EOF
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
