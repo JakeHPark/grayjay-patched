@@ -157,7 +157,7 @@ jobs:
           org.gradle.daemon=false
           org.gradle.parallel=true
           org.gradle.workers.max=2
-          kotlin.daemon.jvmargs=-Xmx3g
+          kotlin.daemon.jvmargs=-Xmx6g
           EOF
       - name: Create init script to force stable signing onto debug builds
         shell: bash
