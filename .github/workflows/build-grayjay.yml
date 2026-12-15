@@ -119,7 +119,7 @@ jobs:
             -o patches/003-disable-infinite-scroll.patch
 
           curl -fL \
-            "https://github.com/futo-org/grayjay-android/pull/3560.patch" \
+            "https://github.com/futo-org/grayjay-android/pull/3560.diff" \
             -o patches/004-change-download-directory.patch
       - name: Apply patches
         shell: bash
