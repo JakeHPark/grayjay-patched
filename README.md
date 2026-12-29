@@ -16,17 +16,37 @@ Install an APK from the [latest release][latest]. For Grayjay Unstable, choose
 Use the same Grayjay flavor you already have installed to keep your data and
 settings.
 
-Install the first release with the GitHub updater manually. After that, with
-Grayjay's automatic updates enabled, the stable and unstable builds check this
-repository's latest release and download the APK for their own flavor and your
-device's preferred supported architecture. The workflow keeps using the same
-signing key, and Android handles installation.
+## Included patches
 
-## Feed item limit
-
-Open **Settings → Other → Feed item limit**. The default is 10 items. Enter 0
-for infinite scroll, or enter a positive number to set your own limit. Refresh
-the feed after changing the setting.
+- **Playlist sorting.** Open a playlist and tap **Sort** to reorder videos
+  by title, date added to the playlist, or release date. Each option works
+  in both directions and saves the new order.
+  [Playlist sorting patch](patches/001-sort-playlist-videos.patch)
+- **Hide comments, ratings, and chat.** Turn on **Advanced settings** to
+  find the switches. In **Settings → Comments**, you can hide the Polycentric
+  and platform comment tabs independently. In **Settings → Other**, you can
+  hide either source's likes and ratings, or hide live chat and replay chat.
+  [Comments, ratings, and chat patch](patches/002-hide-comments-ratings-chat.patch)
+- **Configurable feed item limit.** Go to **Settings → Other → Feed item
+  limit**. The default is 10 items. Enter 0 for infinite scroll, or enter a
+  positive number to set your own limit. Refresh the feed to apply the change.
+  Once the limit is reached, the feed stops fetching pages and the bottom
+  loading spinner stays hidden.
+  [Feed item limit patch](patches/003-disable-infinite-scroll.patch)
+- **Custom download folder.** On Android 11 or later, go to **Settings →
+  Downloads → Download folder** and grant **All files access** to choose a
+  folder on your phone or SD card. Grayjay saves new downloads in a
+  `Grayjay Downloads` subfolder. You can move existing downloads, switch
+  new downloads back to private app storage, or use **Find folder** to
+  relink missing files. **Export folder** controls where exported copies
+  are saved.
+  [Download folder patch](patches/004-change-download-directory.patch)
+- **Updates from GitHub.** Install the first release with the GitHub updater
+  manually. Once automatic updates are enabled, the stable and unstable
+  builds check this repo's latest release and download the APK for the
+  installed flavor and device architecture. The workflow uses the same
+  signing key across builds so Android can install updates in place.
+  [GitHub updater patch](patches/005-github-release-updates.patch)
 
 ## Build workflow
 
