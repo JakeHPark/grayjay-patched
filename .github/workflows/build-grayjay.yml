@@ -4,7 +4,7 @@ on:
   schedule:
     - cron: "*/30 * * * *"
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: grayjay-build
   cancel-in-progress: false
@@ -15,58 +15,56 @@ jobs:
   check-upstream:
     runs-on: ubuntu-latest
     outputs:
-      should_build: ${{ steps.check.outputs.should_build }}
-      upstream_sha: ${{ steps.check.outputs.upstream_sha }}
-      release_tag: ${{ steps.check.outputs.release_tag }}
+      should_build: ${{ steps.plan.outputs.should_build }}
+      upstream_sha: ${{ steps.plan.outputs.upstream_sha }}
+      build_key: ${{ steps.plan.outputs.build_key }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
-      - name: Checkout this repo
-        uses: actions/checkout@v4
-      - name: Resolve latest upstream SHA
-        id: upstream
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare upstream and patches with the latest release
+        id: plan
         shell: bash
         run: |
           set -euo pipefail
-          sha="$(git ls-remote "$UPSTREAM_REPO" "refs/heads/$UPSTREAM_BRANCH" | awk '{print $1}')"
-          [ -n "$sha" ] || { echo "Failed to resolve upstream SHA" >&2; exit 1; }
-          echo "upstream_sha=$sha" >> "$GITHUB_OUTPUT"
-      - name: Read last built SHA
-        id: state
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f .github/grayjay-last-built-sha.txt ]; then
-            last_sha="$(tr -d '\n' < .github/grayjay-last-built-sha.txt)"
-          else
-            last_sha=""
-          fi
-          echo "last_sha=$last_sha" >> "$GITHUB_OUTPUT"
-      - name: Decide whether to build
-        id: check
-        shell: bash
-        run: |
-          set -euo pipefail
-          upstream_sha="${{ steps.upstream.outputs.upstream_sha }}"
-          last_sha="${{ steps.state.outputs.last_sha }}"
-          short_sha="${upstream_sha:0:12}"
+          sha="$(git ls-remote "$UPSTREAM_REPO" "refs/heads/$UPSTREAM_BRANCH" | cut -f1)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Failed to resolve upstream SHA" >&2; exit 1; }
+          key="$(git ls-files --stage -- patches .github/workflows/build-grayjay.yml | sha256sum | cut -d ' ' -f1)"
+          manifest="$(mktemp)"
+          status="$(curl --silent --show-error --location --retry 3 --output "$manifest" \
+            --write-out '%{http_code}' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/update.json")"
 
-          echo "upstream_sha=$upstream_sha" >> "$GITHUB_OUTPUT"
-          echo "release_tag=grayjay-debug-${short_sha}" >> "$GITHUB_OUTPUT"
+          case "$status" in
+            200)
+              version="$(jq -er '.versionCode | select(type == "number" and . >= 10000 and . < 2100000000 and floor == .)' "$manifest")"
+              if jq -e --arg sha "$sha" --arg key "$key" \
+                '.upstreamSha == $sha and .buildKey == $key' "$manifest" >/dev/null; then
+                echo "should_build=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              version=$((version + 1))
+              ;;
+            404) version=10000 ;;
+            *) echo "Could not read the latest update manifest (HTTP $status)" >&2; exit 1 ;;
+          esac
 
-          if [ "$upstream_sha" != "$last_sha" ]; then
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "should_build=true"
+            echo "upstream_sha=$sha"
+            echo "build_key=$key"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
   build-debug-release:
     needs: check-upstream
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Checkout this repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          lfs: true
-          submodules: recursive
+          persist-credentials: false
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -81,59 +79,27 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y git git-lfs curl patch unzip
+          sudo apt-get install -y git git-lfs unzip
       - name: Install Android build-tools
         shell: bash
         run: |
           set -euo pipefail
           (yes || true) | sdkmanager "build-tools;35.0.0"
-      - name: Clone upstream Grayjay
+      - name: Check out upstream and apply the vendored patches
         shell: bash
+        env:
+          UPSTREAM_SHA: ${{ needs.check-upstream.outputs.upstream_sha }}
         run: |
           set -euo pipefail
-          git clone --branch "$UPSTREAM_BRANCH" "$UPSTREAM_REPO" grayjay
+          git clone --no-checkout --branch "$UPSTREAM_BRANCH" "$UPSTREAM_REPO" grayjay
           cd grayjay
+          GIT_LFS_SKIP_SMUDGE=1 git checkout --detach "$UPSTREAM_SHA"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git submodule update --init --recursive
-          git lfs install --local
+          git am --3way ../patches/*.patch
           git lfs pull
+          git submodule update --init --recursive
           git submodule foreach --recursive 'git lfs install --local || true; git lfs pull || true'
-          git rev-parse HEAD > ../UPSTREAM_SHA.txt
-      - name: Download patches
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p patches
-
-          curl -fL \
-            "https://github.com/futo-org/grayjay-android/pull/2637.patch" \
-            -o patches/001-sort-playlist-videos.patch
-
-          curl -fL \
-            "https://github.com/futo-org/grayjay-android/pull/3252.patch" \
-            -o patches/002-hide-comments-ratings-chat.patch
-
-          curl -fL \
-            "https://github.com/user-attachments/files/26777816/finite-scroll.patch" \
-            -o patches/003-disable-infinite-scroll.patch
-
-          curl -fL \
-            "https://github.com/futo-org/grayjay-android/pull/3560.diff" \
-            -o patches/004-change-download-directory.patch
-      - name: Apply patches
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd grayjay
-
-          for p in ../patches/*.patch; do
-            echo "Applying $p"
-            git apply --3way --check "$p"
-            git apply --3way "$p"
-            git add -A
-            git commit -m "Apply $(basename "$p")"
-          done
       - name: Decode stable debug keystore
         shell: bash
         env:
@@ -187,6 +153,7 @@ jobs:
       - name: Build signed debug APK
         shell: bash
         env:
+          UPDATE_VERSION: ${{ needs.check-upstream.outputs.version }}
           ANDROID_KEYSTORE_FILE: ${{ github.workspace }}/signing-keystore.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -194,95 +161,64 @@ jobs:
         run: |
           set -euo pipefail
           cd grayjay
+          version="$UPDATE_VERSION"
 
           if ./gradlew --no-daemon \
             -I "${{ github.workspace }}/force-debug-signing.init.gradle" \
-            assembleDebug; then
+            -PgrayjayPatchedVersionCode="$version" assembleDebug; then
             exit 0
           fi
 
           echo "assembleDebug failed; trying :app:assembleDebug" >&2
           ./gradlew --no-daemon \
             -I "${{ github.workspace }}/force-debug-signing.init.gradle" \
-            :app:assembleDebug
-      - name: Collect all built APKs
+            -PgrayjayPatchedVersionCode="$version" :app:assembleDebug
+      - name: Collect APKs and write the update manifest
         shell: bash
+        env:
+          UPSTREAM_SHA: ${{ needs.check-upstream.outputs.upstream_sha }}
+          BUILD_KEY: ${{ needs.check-upstream.outputs.build_key }}
+          UPDATE_VERSION: ${{ needs.check-upstream.outputs.version }}
         run: |
           set -euo pipefail
-          sha="$(cat UPSTREAM_SHA.txt)"
-          short="${sha:0:12}"
-          mkdir -p dist
-
-          mapfile -t apks < <(find grayjay -type f \
-            \( -path '*/build/outputs/apk/debug/*.apk' -o -path '*/build/outputs/apk/*debug*.apk' \) \
-            | sort)
-
-          [ "${#apks[@]}" -gt 0 ] || { echo "No debug APKs found" >&2; exit 1; }
-
-          for apk in "${apks[@]}"; do
-            base="$(basename "$apk")"
-            cp "$apk" "dist/${short}-${base}"
+          mkdir dist
+          cp patches/LICENSE-Grayjay.md dist/
+          for flavor in stable unstable playstore; do
+            for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
+              name="app-$flavor-$abi-debug.apk"
+              cp "grayjay/app/build/outputs/apk/$flavor/debug/$name" "dist/$name"
+            done
           done
 
-          echo "Collected APKs:"
-          ls -lh dist
-      - name: Generate release notes
-        shell: bash
-        run: |
-          set -euo pipefail
-          sha="$(cat UPSTREAM_SHA.txt)"
+          jq -n --argjson version "$UPDATE_VERSION" --arg sha "$UPSTREAM_SHA" --arg key "$BUILD_KEY" \
+            '{versionCode: $version, upstreamSha: $sha, buildKey: $key}' > dist/update.json
 
-          cat > RELEASE_NOTES.md <<EOF
-          Automated Grayjay debug build from upstream commit:
+          cat > dist/changelog.txt <<EOF
+          Grayjay Patched build $UPDATE_VERSION
+          Upstream commit: $UPSTREAM_SHA
+          Upstream changes: $UPSTREAM_REPO/-/commit/$UPSTREAM_SHA
 
-          - Upstream repo: ${UPSTREAM_REPO}
-          - Upstream branch: ${UPSTREAM_BRANCH}
-          - Upstream commit: \`${sha}\`
-
-          This is a debug/development build, signed with a stable custom keystore for upgrade continuity.
-
-          Applied patches:
-
-          1. Sort for playlist videos
-             https://github.com/futo-org/grayjay-android/pull/2637.patch
-
-          2. Hide comments, ratings and chat
-             https://github.com/futo-org/grayjay-android/pull/3252.patch
-
-          3. Disable infinite scroll
-             https://github.com/user-attachments/files/26777816/finite-scroll.patch
-
-          4. Change download directory
-             https://github.com/futo-org/grayjay-android/pull/3560.patch
+          Patches: playlist sorting, options to hide comments and ratings and chat,
+          ten-item feed cap, custom download directory, and GitHub release updates.
           EOF
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: grayjay-debug-apk-${{ needs.check-upstream.outputs.release_tag }}
+          name: grayjay-patched-${{ needs.check-upstream.outputs.version }}
           path: dist/*.apk
           if-no-files-found: error
-      - name: Create GitHub Release
+      - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.check-upstream.outputs.release_tag }}
-          name: Grayjay ${{ needs.check-upstream.outputs.release_tag }}
-          body_path: RELEASE_NOTES.md
-          files: dist/*.apk
-          draft: false
-          prerelease: true
-      - name: Update stored upstream SHA
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .github
-          printf '%s\n' "${{ needs.check-upstream.outputs.upstream_sha }}" > .github/grayjay-last-built-sha.txt
-      - name: Commit updated upstream SHA
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .github/grayjay-last-built-sha.txt
-          git diff --cached --quiet && exit 0
-          git commit -m "Update Grayjay upstream SHA to ${{ needs.check-upstream.outputs.upstream_sha }}"
-          git push
+          tag_name: grayjay-patched-${{ needs.check-upstream.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Grayjay Patched ${{ needs.check-upstream.outputs.version }}
+          body_path: dist/changelog.txt
+          files: dist/*
+          fail_on_unmatched_files: true
+          draft: true
+      - name: Publish the completed release as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_VERSION: ${{ needs.check-upstream.outputs.version }}
+        run: gh release edit "grayjay-patched-$UPDATE_VERSION" --draft=false --latest

@@ -1,0 +1,1626 @@
+From 9f946aa195df9bef5b27a08a72d095dec990d5b8 Mon Sep 17 00:00:00 2001
+From: Jake Park <me@jakepark.me>
+Date: Tue, 29 Dec 2026 18:03:37 +1100
+Subject: [PATCH] Allow changing the download directory
+
+---
+ app/src/main/AndroidManifest.xml              |   1 +
+ .../java/com/futo/platformplayer/Settings.kt  |  26 ++
+ .../platformplayer/activities/MainActivity.kt |  22 ++
+ .../streams/sources/LocalAudioSource.kt       |   9 +
+ .../streams/sources/LocalSubtitleSource.kt    |  13 +-
+ .../streams/sources/LocalVideoSource.kt       |   9 +
+ .../platformplayer/casting/StateCasting.kt    |  10 +-
+ .../downloads/DownloadFolderPicker.kt         | 183 ++++++++++++
+ .../platformplayer/downloads/DownloadMover.kt | 134 +++++++++
+ .../platformplayer/downloads/DownloadPaths.kt |  89 ++++++
+ .../downloads/MissingDownloadActions.kt       |  36 +++
+ .../platformplayer/downloads/VideoDownload.kt |  18 +-
+ .../platformplayer/downloads/VideoExport.kt   |   8 +-
+ .../platformplayer/downloads/VideoLocal.kt    |  36 ++-
+ .../mainactivity/main/VideoDetailView.kt      |   2 +
+ .../platformplayer/states/StateDownloads.kt   | 279 ++++++++++++++++--
+ .../viewholders/VideoDownloadViewHolder.kt    |  21 +-
+ .../views/fields/ButtonField.kt               |  10 +
+ .../views/video/FutoVideoPlayerBase.kt        |   8 +-
+ app/src/main/res/layout/list_downloaded.xml   |  16 +
+ app/src/main/res/values/strings.xml           |  15 +-
+ .../futo/platformplayer/DownloadMoverTests.kt |  89 ++++++
+ .../futo/platformplayer/DownloadPathsTests.kt |  66 +++++
+ .../platformplayer/DownloadRelinkTests.kt     |  25 ++
+ 24 files changed, 1063 insertions(+), 62 deletions(-)
+ create mode 100644 app/src/main/java/com/futo/platformplayer/downloads/DownloadFolderPicker.kt
+ create mode 100644 app/src/main/java/com/futo/platformplayer/downloads/DownloadMover.kt
+ create mode 100644 app/src/main/java/com/futo/platformplayer/downloads/DownloadPaths.kt
+ create mode 100644 app/src/main/java/com/futo/platformplayer/downloads/MissingDownloadActions.kt
+ create mode 100644 app/src/test/java/com/futo/platformplayer/DownloadMoverTests.kt
+ create mode 100644 app/src/test/java/com/futo/platformplayer/DownloadPathsTests.kt
+ create mode 100644 app/src/test/java/com/futo/platformplayer/DownloadRelinkTests.kt
+
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index e71c30400a4d672a0d6889fc49631e4c7ad0c971..89b1b81a164e9acf472cfbf23229f431229bc27a 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -13,6 +13,7 @@
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" tools:ignore="ScopedStorage" />
+     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
++    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+     <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+     <!--<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>-->
+diff --git a/app/src/main/java/com/futo/platformplayer/Settings.kt b/app/src/main/java/com/futo/platformplayer/Settings.kt
+index 7bd17739acd2fc361f89f44fb76bdb938ed9b588..2f48ca9704d0bb96e6b61889e682c4e2b01520ad 100644
+--- a/app/src/main/java/com/futo/platformplayer/Settings.kt
++++ b/app/src/main/java/com/futo/platformplayer/Settings.kt
+@@ -36,6 +36,8 @@ import com.futo.platformplayer.views.fields.AdvancedField
+ import com.futo.platformplayer.views.fields.DropdownFieldOptionsId
+ import com.futo.platformplayer.views.fields.FieldForm
+ import com.futo.platformplayer.views.fields.FormField
++import com.futo.platformplayer.views.fields.FormFieldDynamicSubtitle
++import com.futo.platformplayer.downloads.DownloadFolderPicker
+ import com.futo.platformplayer.views.fields.FormFieldButton
+ import com.futo.platformplayer.views.fields.FormFieldWarning
+ import com.futo.platformplayer.views.overlays.slideup.SlideUpMenuItem
+@@ -716,6 +718,30 @@ class Settings : FragmentedStorageFileJson() {
+         fun getByteRangeThreadCount(): Int {
+             return threadIndexToCount(byteRangeConcurrency);
+         }
++
++        /** Folder the user picked for new downloads (a file path). Null = private app storage. */
++        var downloadFolderPath: String? = null;
++
++        fun downloadFolderSubtitle(): String = DownloadFolderPicker.describeCurrentFolder();
++
++        @FormField(R.string.download_folder, FieldForm.BUTTON, R.string.download_folder_description, 6)
++        @FormFieldDynamicSubtitle("downloadFolderSubtitle")
++        fun changeDownloadFolder() {
++            StateApp.instance.activity?.let { DownloadFolderPicker.pick(it) };
++        }
++
++        fun moveDownloadsSubtitle(): String = DownloadFolderPicker.describeMoveState();
++
++        @FormField(R.string.move_existing_downloads, FieldForm.BUTTON, R.string.move_existing_downloads_description, 7)
++        @FormFieldDynamicSubtitle("moveDownloadsSubtitle")
++        fun moveExistingDownloads() {
++            StateApp.instance.activity?.let { DownloadFolderPicker.moveExisting(it) };
++        }
++
++        @FormField(R.string.download_folder_app_storage, FieldForm.BUTTON, R.string.download_folder_app_storage_description, 8)
++        fun resetDownloadFolder() {
++            StateApp.instance.activity?.let { DownloadFolderPicker.useAppStorage(it) };
++        }
+     }
+
+     @FormField(R.string.browsing, "group", R.string.configure_browsing_behavior, 8)
+diff --git a/app/src/main/java/com/futo/platformplayer/activities/MainActivity.kt b/app/src/main/java/com/futo/platformplayer/activities/MainActivity.kt
+index 3d03ceb2813b1592b56cee527d50bf533f7b2513..d555b493837815fe8173fab4a0e21a1b8a7eb62a 100644
+--- a/app/src/main/java/com/futo/platformplayer/activities/MainActivity.kt
++++ b/app/src/main/java/com/futo/platformplayer/activities/MainActivity.kt
+@@ -107,6 +107,7 @@ import com.futo.platformplayer.polycentric.isPairingLink
+ import com.futo.platformplayer.polycentric.parsePairingInfo
+ import com.futo.platformplayer.setNavigationBarColorAndIcons
+ import com.futo.platformplayer.states.StateApp
++import com.futo.platformplayer.states.StateDownloads
+ import com.futo.platformplayer.states.StateBackup
+ import com.futo.platformplayer.states.StateDeveloper
+ import com.futo.platformplayer.states.StatePayment
+@@ -320,6 +321,7 @@ class MainActivity : AppCompatActivity, IWithResultLauncher {
+
+         stripFragmentState(savedInstanceState);
+         super.onCreate(savedInstanceState);
++        registerStorageMountReceiver();
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+             val uiMode = getSystemService(UiModeManager::class.java)
+             uiMode.setApplicationNightMode(UiModeManager.MODE_NIGHT_YES)
+@@ -1247,7 +1249,27 @@ class MainActivity : AppCompatActivity, IWithResultLauncher {
+         updatePrivateModeVisibility()
+     }
+
++    //Refresh downloads when an SD card is put in or taken out, so missing items show at once.
++    private val _storageMountReceiver = object : android.content.BroadcastReceiver() {
++        override fun onReceive(context: Context?, intent: Intent?) {
++            Logger.i(TAG, "Storage changed: ${intent?.action} ${intent?.data}");
++            StateDownloads.instance.onDownloadedChanged.emit();
++        }
++    };
++    private fun registerStorageMountReceiver() {
++        val filter = android.content.IntentFilter().apply {
++            addAction(Intent.ACTION_MEDIA_MOUNTED);
++            addAction(Intent.ACTION_MEDIA_UNMOUNTED);
++            addAction(Intent.ACTION_MEDIA_EJECT);
++            addAction(Intent.ACTION_MEDIA_REMOVED);
++            addAction(Intent.ACTION_MEDIA_BAD_REMOVAL);
++            addDataScheme("file");
++        };
++        androidx.core.content.ContextCompat.registerReceiver(this, _storageMountReceiver, filter, androidx.core.content.ContextCompat.RECEIVER_EXPORTED);
++    }
++
+     override fun onDestroy() {
++        try { unregisterReceiver(_storageMountReceiver); } catch (ex: Throwable) { }
+         super.onDestroy();
+         Logger.w(TAG, "onDestroy [$mainId]")
+         StateApp.instance.mainAppDestroyed(this, mainId);
+diff --git a/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalAudioSource.kt b/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalAudioSource.kt
+index 1f61630795de947e9749decd15d4fb49a1c23199..835d48bbb61633d67a904cc41d49adaa2ba09b62 100644
+--- a/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalAudioSource.kt
++++ b/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalAudioSource.kt
+@@ -19,6 +19,8 @@ class LocalAudioSource : IAudioSource, IStreamMetaDataSource {
+
+     val filePath : String;
+     val fileSize: Long;
++    /** [filePath] resolved against the current download folder. */
++    val absoluteFilePath: String get() = com.futo.platformplayer.states.StateDownloads.instance.resolveFile(filePath).absolutePath;
+
+     //Only for particular videos
+     override var streamMetaData: StreamMetaData? = null;
+@@ -33,6 +35,13 @@ class LocalAudioSource : IAudioSource, IStreamMetaDataSource {
+         this.fileSize = fileSize;
+     }
+
++    fun withFilePath(path: String): LocalAudioSource {
++        return LocalAudioSource(name, path, fileSize, bitrate, container, codec, language).also {
++            it.priority = priority;
++            it.streamMetaData = streamMetaData;
++        };
++    }
++
+     companion object {
+         fun fromSource(source: IAudioSource, path: String, fileSize: Long, overrideContainer: String? = null): LocalAudioSource {
+             return LocalAudioSource(
+diff --git a/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalSubtitleSource.kt b/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalSubtitleSource.kt
+index 4508dd66a1becd84e346646cf333915ca0c86414..dce29edcdf6635beac74548d8e2a26bb541f6210 100644
+--- a/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalSubtitleSource.kt
++++ b/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalSubtitleSource.kt
+@@ -2,26 +2,35 @@ package com.futo.platformplayer.api.media.models.streams.sources
+
+ import android.net.Uri
+ import com.futo.platformplayer.api.media.models.subtitles.ISubtitleSource
++import com.futo.platformplayer.states.StateDownloads
++import kotlinx.serialization.SerialName
+ import java.io.File
+
+ @kotlinx.serialization.Serializable
+ class LocalSubtitleSource : ISubtitleSource {
+     override val name: String;
+-    override val url: String?;
++    //Kept in the saved data for older app versions; the file can move, so [url] resolves it each time.
++    @SerialName("url")
++    private val _url: String?;
++    override val url: String? get() = Uri.fromFile(File(absoluteFilePath)).toString();
+     override val format: String?;
+     override val language: String?
+     override val hasFetch: Boolean get() = false;
+
+     val filePath: String;
++    /** [filePath] resolved against the current download folder. */
++    val absoluteFilePath: String get() = StateDownloads.instance.resolveFile(filePath).absolutePath;
+
+     constructor(name: String, language: String?, format: String?, filePath: String) {
+         this.name = name;
+         this.format = format;
+         this.language = language
+         this.filePath = filePath;
+-        this.url = Uri.fromFile(File(filePath)).toString();
++        this._url = Uri.fromFile(File(filePath)).toString();
+     }
+
++    fun withFilePath(path: String): LocalSubtitleSource = LocalSubtitleSource(name, language, format, path);
++
+     override fun getSubtitles(): String? {
+         return null;
+     }
+diff --git a/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalVideoSource.kt b/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalVideoSource.kt
+index ae72e8233a4247f24daacf29a2ddc9d4a37598ed..1f44a0676ff12b818837f38b4ce81becf08cf6f9 100644
+--- a/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalVideoSource.kt
++++ b/app/src/main/java/com/futo/platformplayer/api/media/models/streams/sources/LocalVideoSource.kt
+@@ -22,6 +22,8 @@ class LocalVideoSource : IVideoSource, IStreamMetaDataSource {
+
+     val filePath : String;
+     val fileSize : Long;
++    /** [filePath] resolved against the current download folder. */
++    val absoluteFilePath: String get() = com.futo.platformplayer.states.StateDownloads.instance.resolveFile(filePath).absolutePath;
+
+     //Only for particular videos
+     override var streamMetaData: StreamMetaData? = null;
+@@ -38,6 +40,13 @@ class LocalVideoSource : IVideoSource, IStreamMetaDataSource {
+         this.bitrate = bitrate;
+     }
+
++    fun withFilePath(path: String): LocalVideoSource {
++        return LocalVideoSource(name, path, fileSize, width, height, duration, container, codec, bitrate).also {
++            it.priority = priority;
++            it.streamMetaData = streamMetaData;
++        };
++    }
++
+     companion object {
+         fun fromSource(source: IVideoSource, path: String, fileSize: Long, overrideContainer: String? = null): LocalVideoSource {
+             return LocalVideoSource(
+diff --git a/app/src/main/java/com/futo/platformplayer/casting/StateCasting.kt b/app/src/main/java/com/futo/platformplayer/casting/StateCasting.kt
+index 9c09b6ccc47c6c24f961f11aeb68d0ee03620599..731b8e9c83ffe0f4f5caa15aa4fa5bde3ff693fe 100644
+--- a/app/src/main/java/com/futo/platformplayer/casting/StateCasting.kt
++++ b/app/src/main/java/com/futo/platformplayer/casting/StateCasting.kt
+@@ -828,7 +828,7 @@ class StateCasting {
+         val videoUrl = url + videoPath;
+
+         _castServer.addHandlerWithAllowAllOptions(
+-            HttpFileHandler("GET", videoPath, videoSource.container, videoSource.filePath)
++            HttpFileHandler("GET", videoPath, videoSource.container, videoSource.absoluteFilePath)
+                 .withHeader("Access-Control-Allow-Origin", "*"), true
+         ).withTag("cast");
+
+@@ -847,7 +847,7 @@ class StateCasting {
+         val audioUrl = url + audioPath;
+
+         _castServer.addHandlerWithAllowAllOptions(
+-            HttpFileHandler("GET", audioPath, audioSource.container, audioSource.filePath)
++            HttpFileHandler("GET", audioPath, audioSource.container, audioSource.absoluteFilePath)
+                 .withHeader("Access-Control-Allow-Origin", "*"), true
+         ).withTag("cast");
+
+@@ -883,19 +883,19 @@ class StateCasting {
+         ).withTag("cast");
+         if (videoSource != null) {
+             _castServer.addHandlerWithAllowAllOptions(
+-                HttpFileHandler("GET", videoPath, videoSource.container, videoSource.filePath)
++                HttpFileHandler("GET", videoPath, videoSource.container, videoSource.absoluteFilePath)
+                     .withHeader("Access-Control-Allow-Origin", "*"), true
+             ).withTag("cast");
+         }
+         if (audioSource != null) {
+             _castServer.addHandlerWithAllowAllOptions(
+-                HttpFileHandler("GET", audioPath, audioSource.container, audioSource.filePath)
++                HttpFileHandler("GET", audioPath, audioSource.container, audioSource.absoluteFilePath)
+                     .withHeader("Access-Control-Allow-Origin", "*"), true
+             ).withTag("cast");
+         }
+         if (subtitleSource != null) {
+             _castServer.addHandlerWithAllowAllOptions(
+-                HttpConstantHandler("GET", subtitlePath, VttHelper.clean(subtitleSource.format, File(subtitleSource.filePath).readText()), subtitleSource.format ?: "text/vtt")
++                HttpConstantHandler("GET", subtitlePath, VttHelper.clean(subtitleSource.format, File(subtitleSource.absoluteFilePath).readText()), subtitleSource.format ?: "text/vtt")
+                     .withHeader("Access-Control-Allow-Origin", "*"), true
+             ).withTag("cast");
+         }
+diff --git a/app/src/main/java/com/futo/platformplayer/downloads/DownloadFolderPicker.kt b/app/src/main/java/com/futo/platformplayer/downloads/DownloadFolderPicker.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..17829469f0c4ddb5aafd50d3feb3820763fd83fb
+--- /dev/null
++++ b/app/src/main/java/com/futo/platformplayer/downloads/DownloadFolderPicker.kt
+@@ -0,0 +1,183 @@
++package com.futo.platformplayer.downloads
++
++import android.app.Activity
++import android.content.ActivityNotFoundException
++import android.content.Intent
++import android.net.Uri
++import android.os.Build
++import android.os.Environment
++import android.provider.DocumentsContract
++import android.provider.Settings as AndroidSettings
++import com.futo.platformplayer.R
++import com.futo.platformplayer.UIDialogs
++import com.futo.platformplayer.activities.MainActivity
++import com.futo.platformplayer.fragment.mainactivity.main.SettingsFragment
++import com.futo.platformplayer.logging.Logger
++import com.futo.platformplayer.states.StateApp
++import com.futo.platformplayer.states.StateDownloads
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.io.File
++
++/**
++ * Lets the user pick a folder (phone or SD card) for downloads.
++ * Uses "All files access" so the download, player, cast and cleanup code can keep using java.io.File.
++ */
++object DownloadFolderPicker {
++    private const val TAG = "DownloadFolderPicker";
++    private const val CODE_ALL_FILES_ACCESS = 97;
++    private const val CODE_PICK_FOLDER = 96;
++
++    fun describeCurrentFolder(): String {
++        val state = StateDownloads.instance;
++        if (state.getPickedFolder() == null)
++            return "Now: app storage (private to Grayjay)";
++        val directory = state.getDownloadsDirectory();
++        return "Now: ${directory.absolutePath}" + (if (state.isDownloadsDirectoryAvailable()) "" else " (not available)") +
++            "\n" + DownloadPaths.UNINSTALL_NOTICE;
++    }
++
++    /** Asks for "All files access" if necessary, then opens the system folder picker. */
++    fun pick(activity: MainActivity) {
++        pickFolderPath(activity) { path -> confirmFolder(activity, path) };
++    }
++
++    /** Gets a writable folder path from the user. Calls [onPicked] only with a usable folder. */
++    fun pickFolderPath(activity: MainActivity, onPicked: (String) -> Unit) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
++            UIDialogs.showDialogOk(activity, R.drawable.ic_warning_yellow, "A download folder needs Android 11 or later.");
++            return;
++        }
++        if (Environment.isExternalStorageManager())
++            openPicker(activity, onPicked);
++        else
++            requestAllFilesAccess(activity) { openPicker(activity, onPicked) };
++    }
++
++    fun useAppStorage(activity: MainActivity) {
++        if (StateDownloads.instance.getPickedFolder() == null) {
++            UIDialogs.toast(activity, "Downloads already go to app storage");
++            return;
++        }
++        UIDialogs.showConfirmationDialog(activity, "Put new downloads in app storage again? Downloads that you have now stay where they are.", {
++            StateDownloads.instance.changeDownloadFolder(null);
++            SettingsFragment.currentView?.reloadSettings();
++            UIDialogs.toast(activity, "New downloads go to app storage");
++        });
++    }
++
++    private fun requestAllFilesAccess(activity: MainActivity, onGranted: () -> Unit) {
++        UIDialogs.showDialog(activity, R.drawable.ic_security, "\"All files access\" is necessary",
++            "Grayjay needs \"All files access\" to save downloads in a folder that you pick. On the next screen, turn on \"Allow access to manage all files\", then go back.",
++            null, 0,
++            UIDialogs.Action("Cancel", {}),
++            UIDialogs.Action("Open settings", {
++                val onResult: (androidx.activity.result.ActivityResult) -> Unit = {
++                    if (Environment.isExternalStorageManager())
++                        onGranted();
++                    else
++                        UIDialogs.toast(activity, "\"All files access\" is off. The download folder did not change.");
++                };
++                try {
++                    activity.launchForResult(Intent(AndroidSettings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + activity.packageName)), CODE_ALL_FILES_ACCESS, onResult);
++                } catch (ex: ActivityNotFoundException) {
++                    activity.launchForResult(Intent(AndroidSettings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), CODE_ALL_FILES_ACCESS, onResult);
++                }
++            }, UIDialogs.ActionStyle.PRIMARY));
++    }
++
++    private fun openPicker(activity: MainActivity, onPicked: (String) -> Unit) {
++        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
++        activity.launchForResult(intent, CODE_PICK_FOLDER) { result ->
++            if (result.resultCode != Activity.RESULT_OK)
++                return@launchForResult;
++            val uri = result.data?.data ?: return@launchForResult;
++            val path = treeUriToPath(uri);
++            if (path == null) {
++                UIDialogs.showDialogOk(activity, R.drawable.ic_warning_yellow, "Grayjay cannot use this folder. Pick a folder on the phone storage or the SD card.");
++                return@launchForResult;
++            }
++            val folder = File(path);
++            if (!folder.isDirectory || !folder.canWrite()) {
++                UIDialogs.showDialogOk(activity, R.drawable.ic_warning_yellow, "Grayjay cannot write to this folder:\n$path");
++                return@launchForResult;
++            }
++            onPicked(folder.absolutePath);
++        };
++    }
++
++    private fun confirmFolder(activity: MainActivity, path: String) {
++        val target = File(path, DownloadPaths.SUBFOLDER_NAME);
++        UIDialogs.showDialog(activity, R.drawable.ic_folder, "Download folder",
++            "New downloads go to:\n${target.absolutePath}\n\n${DownloadPaths.UNINSTALL_NOTICE}",
++            null, 0,
++            UIDialogs.Action("Cancel", {}),
++            UIDialogs.Action("Use this folder", {
++                StateDownloads.instance.changeDownloadFolder(path);
++                SettingsFragment.currentView?.reloadSettings();
++                Logger.i(TAG, "Download folder set to [$path]");
++                onFolderChanged(activity);
++            }, UIDialogs.ActionStyle.PRIMARY));
++    }
++
++    /** Called after the download folder changed. */
++    private fun onFolderChanged(activity: MainActivity) {
++        val outside = StateDownloads.instance.getItemsOutsideDownloadsDirectory().size;
++        if (outside == 0) {
++            UIDialogs.toast(activity, "Download folder changed");
++            return;
++        }
++        UIDialogs.showDialog(activity, R.drawable.ic_folder, "Move existing downloads?",
++            "$outside downloaded videos are in the old folder. They still play from there. Move them to the new folder now? You can also do this later in Settings > Downloads.",
++            null, 0,
++            UIDialogs.Action("Later", {}),
++            UIDialogs.Action("Move", { moveExisting(activity) }, UIDialogs.ActionStyle.PRIMARY));
++    }
++
++    fun describeMoveState(): String {
++        val outside = StateDownloads.instance.getItemsOutsideDownloadsDirectory().size;
++        return if (outside == 0) "All downloads are in the download folder" else "$outside downloaded videos are outside the download folder";
++    }
++
++    /** Moves all downloads into the current download folder, with a progress dialog. */
++    fun moveExisting(activity: MainActivity) {
++        val count = StateDownloads.instance.getItemsOutsideDownloadsDirectory().size;
++        if (count == 0) {
++            UIDialogs.toast(activity, if (StateDownloads.instance.getDownloadedVideos().isEmpty()) "No downloads to move" else "All downloads are in the download folder");
++            return;
++        }
++        UIDialogs.showDialogProgress(activity) { dialog ->
++            StateApp.instance.scopeOrNull?.launch(Dispatchers.IO) {
++                withContext(Dispatchers.Main) { dialog.setText("Moving downloads (0/$count)"); };
++                var lastUpdate = 0L;
++                val result = StateDownloads.instance.moveDownloadsToCurrentFolder({ index, total, fraction ->
++                    val now = System.currentTimeMillis();
++                    if (now - lastUpdate > 200) {
++                        lastUpdate = now;
++                        StateApp.instance.scopeOrNull?.launch(Dispatchers.Main) {
++                            dialog.setText("Moving downloads (${index + 1}/$total)");
++                            dialog.setProgress(fraction);
++                        };
++                    }
++                });
++                withContext(Dispatchers.Main) {
++                    dialog.dismiss();
++                    SettingsFragment.currentView?.reloadSettings();
++                    if (result.error == null)
++                        UIDialogs.showDialogOk(activity, R.drawable.ic_folder, "Moved ${result.movedItems} downloaded videos to:\n${StateDownloads.instance.getDownloadsDirectory().absolutePath}");
++                    else
++                        UIDialogs.showDialogOk(activity, R.drawable.ic_warning_yellow, "Moved ${result.movedItems} of ${result.totalItems} downloaded videos, then stopped:\n${result.error.message}\n\nNo file was lost. Use \"Move existing downloads\" again to continue.");
++                };
++            };
++        };
++    }
++
++    /** Converts a tree URI from the system folder picker to a file path, or null. */
++    fun treeUriToPath(uri: Uri): String? {
++        if (uri.authority != DownloadPaths.EXTERNAL_STORAGE_AUTHORITY)
++            return null;
++        val documentId = try { DocumentsContract.getTreeDocumentId(uri) } catch (ex: Throwable) { return null };
++        return DownloadPaths.treeDocumentIdToPath(documentId, Environment.getExternalStorageDirectory().absolutePath);
++    }
++}
+diff --git a/app/src/main/java/com/futo/platformplayer/downloads/DownloadMover.kt b/app/src/main/java/com/futo/platformplayer/downloads/DownloadMover.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..6cff5be5259de0c108a5f2f4c2d3043f39029ad7
+--- /dev/null
++++ b/app/src/main/java/com/futo/platformplayer/downloads/DownloadMover.kt
+@@ -0,0 +1,134 @@
++package com.futo.platformplayer.downloads
++
++import java.io.File
++import java.io.IOException
++
++/**
++ * File steps to move downloads into [targetDirectory]. No Android state, so it is unit tested.
++ *
++ * Safe order per file: copy to a temp name, check the size, rename to the final name.
++ * The caller updates the item and only then deletes the source (see [deleteSource]).
++ * A stop at any point leaves the source file in place, and a new run continues.
++ */
++class DownloadMover(val targetDirectory: File) {
++
++    /** True if [source] is already directly in the target folder. */
++    fun isInTarget(source: File): Boolean = source.parentFile?.absolutePath == targetDirectory.absolutePath;
++
++    /**
++     * Copies [source] into the target folder and returns the final file.
++     * If a file with the same name and size is there (an earlier stopped run), the copy is skipped.
++     * If a different file has that name, a free name is used.
++     */
++    fun copyIntoTarget(source: File, onBytes: (Long) -> Unit = {}, isCancelled: () -> Boolean = { false }): File {
++        if (!source.isFile)
++            throw IOException("Source file not found: ${source.absolutePath}");
++        if (isInTarget(source))
++            return source;
++        if (!targetDirectory.isDirectory && !targetDirectory.mkdirs())
++            throw IOException("Cannot create folder: ${targetDirectory.absolutePath}");
++
++        val target = chooseTarget(source);
++        if (target.isFile && sameContent(source, target)) {
++            onBytes(source.length());
++            return target;
++        }
++
++        val temp = File(targetDirectory, target.name + TEMP_SUFFIX);
++        try {
++            source.inputStream().use { input ->
++                temp.outputStream().use { output ->
++                    val buffer = ByteArray(BUFFER_SIZE);
++                    while (true) {
++                        if (isCancelled())
++                            throw InterruptedException("Move stopped");
++                        val read = input.read(buffer);
++                        if (read < 0)
++                            break;
++                        output.write(buffer, 0, read);
++                        onBytes(read.toLong());
++                    }
++                    output.fd.sync();
++                }
++            }
++            if (temp.length() != source.length())
++                throw IOException("Size check failed for ${target.name}: ${temp.length()} of ${source.length()} bytes");
++            if (!temp.renameTo(target))
++                throw IOException("Cannot rename ${temp.name} to ${target.name}");
++        } catch (ex: Throwable) {
++            temp.delete();
++            throw ex;
++        }
++        return target;
++    }
++
++    /** Final file for [source]: same name, or "name (n).ext" if a different file has that name. */
++    fun chooseTarget(source: File): File {
++        val same = File(targetDirectory, source.name);
++        if (!same.exists() || sameContent(source, same))
++            return same;
++        val base = source.nameWithoutExtension;
++        val ext = source.extension.let { if (it.isEmpty()) "" else ".$it" };
++        var n = 1;
++        while (true) {
++            val candidate = File(targetDirectory, "$base ($n)$ext");
++            if (!candidate.exists() || sameContent(source, candidate))
++                return candidate;
++            n++;
++        }
++    }
++
++    /** Deletes [source] after the item points to [target]. Never deletes the target itself. */
++    fun deleteSource(source: File, target: File): Boolean {
++        if (source.absolutePath == target.absolutePath)
++            return false;
++        if (!target.isFile || !sameContent(source, target))
++            return false;
++        return source.delete();
++    }
++
++    companion object {
++        const val TEMP_SUFFIX = ".gjmove";
++        private const val BUFFER_SIZE = 1024 * 1024;
++        private const val SAMPLE_SIZE = 64 * 1024;
++
++        /** Same size, and the same first and last 64 KB. Enough to tell an earlier copy from another file. */
++        fun sameContent(a: File, b: File): Boolean {
++            if (!a.isFile || !b.isFile || a.length() != b.length())
++                return false;
++            val length = a.length();
++            val offsets = listOf(0L, (length - SAMPLE_SIZE).coerceAtLeast(0L)).distinct();
++            java.io.RandomAccessFile(a, "r").use { ra ->
++                java.io.RandomAccessFile(b, "r").use { rb ->
++                    for (offset in offsets) {
++                        val size = minOf(SAMPLE_SIZE.toLong(), length - offset).toInt();
++                        val ba = ByteArray(size); val bb = ByteArray(size);
++                        ra.seek(offset); ra.readFully(ba);
++                        rb.seek(offset); rb.readFully(bb);
++                        if (!ba.contentEquals(bb))
++                            return false;
++                    }
++                }
++            }
++            return true;
++        }
++
++        /** Mount root of a path ("/storage/emulated/0", "/storage/ABCD-1234", "/data"). Same root = no copy space needed. */
++        fun volumeRoot(path: String): String {
++            val parts = path.trimStart('/').split('/');
++            return when {
++                parts.size >= 3 && parts[0] == "storage" && parts[1] == "emulated" -> "/storage/emulated/${parts[2]}";
++                parts.size >= 2 && parts[0] == "storage" -> "/storage/${parts[1]}";
++                parts.size >= 2 && parts[0] == "mnt" -> "/mnt/${parts[1]}";
++                parts.isNotEmpty() -> "/${parts[0]}";
++                else -> "/";
++            };
++        }
++
++        /** Bytes the target needs: the size of files that are on another volume than [targetDirectory]. */
++        fun bytesNeeded(sources: List<File>, targetDirectory: File): Long {
++            val targetRoot = volumeRoot(targetDirectory.absolutePath);
++            return sources.filter { volumeRoot(it.absolutePath) != targetRoot }.sumOf { it.length() };
++        }
++    }
++}
+diff --git a/app/src/main/java/com/futo/platformplayer/downloads/DownloadPaths.kt b/app/src/main/java/com/futo/platformplayer/downloads/DownloadPaths.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..cee75d54d1d6bb22ecc451b06a12310415f2b799
+--- /dev/null
++++ b/app/src/main/java/com/futo/platformplayer/downloads/DownloadPaths.kt
+@@ -0,0 +1,89 @@
++package com.futo.platformplayer.downloads
++
++import java.io.File
++
++/**
++ * Path rules for the download folder. Pure functions, no Android state.
++ *
++ * Downloaded items store file names relative to the current download folder. A path that
++ * is already absolute (older downloads, or files left in a previous folder) is used as is.
++ */
++object DownloadPaths {
++    /** Grayjay keeps its files in this subfolder of the folder the user picks. */
++    const val SUBFOLDER_NAME = "Grayjay Downloads";
++    /** Marks the subfolder as owned by one app install, so only that install cleans it. */
++    const val OWNER_FILE_NAME = ".grayjay-owner";
++    /** Note for people who find the folder after Grayjay is uninstalled. */
++    const val README_FILE_NAME = "READ ME - Grayjay downloads.txt";
++
++    const val UNINSTALL_NOTICE = "This folder stays after you uninstall Grayjay. Delete it yourself if you do not need the videos.";
++
++    fun readmeText(folderPath: String): String = """Grayjay downloads
++
++This folder has the videos and audio that the Grayjay app downloaded.
++Folder: $folderPath
++
++$UNINSTALL_NOTICE
++It is safe to delete this folder after you uninstall Grayjay.
++While Grayjay is installed, delete downloads in the app (Downloads page), not here.
++
++Video and audio are often in separate files. To get one playable file, use Export in the app.
++""";
++
++    const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents";
++
++    /**
++     * Converts a tree document id from the system folder picker to a file path.
++     * "primary:Movies" -> "<primaryRoot>/Movies", "1A2B-3C4D:Movies" -> "/storage/1A2B-3C4D/Movies".
++     * Returns null for ids that are not on a storage volume.
++     */
++    fun treeDocumentIdToPath(documentId: String, primaryRoot: String): String? {
++        val separator = documentId.indexOf(':');
++        if (separator <= 0)
++            return null;
++        val volume = documentId.substring(0, separator);
++        val relative = documentId.substring(separator + 1).trim('/');
++        if (relative.split('/').any { it == ".." })
++            return null;
++
++        val root = when {
++            volume == "primary" -> primaryRoot.trimEnd('/');
++            volume == "home" -> primaryRoot.trimEnd('/') + "/Documents";
++            volume.contains('/') || volume == "raw" || volume == "msf" -> return null;
++            else -> "/storage/$volume";
++        };
++        return if (relative.isEmpty()) root else "$root/$relative";
++    }
++
++    fun resolve(storedPath: String, downloadsDirectory: File): File {
++        val file = File(storedPath);
++        return if (file.isAbsolute) file else File(downloadsDirectory, storedPath);
++    }
++
++    /** Returns the file name when [path] is directly inside [downloadsDirectory], else the absolute path. */
++    fun toStoredPath(path: String, downloadsDirectory: File): String {
++        val file = File(path);
++        if (!file.isAbsolute)
++            return path;
++        return if (file.parentFile?.absolutePath == downloadsDirectory.absolutePath) file.name else file.absolutePath;
++    }
++
++    /** Size estimate of a stream: [bitsPerSecond] x [durationSeconds] / 8. 0 if a value is not known. */
++    fun estimateBytes(bitsPerSecond: Long, durationSeconds: Long): Long {
++        if (bitsPerSecond <= 0 || durationSeconds <= 0)
++            return 0;
++        return bitsPerSecond * durationSeconds / 8;
++    }
++
++    /** Stored path for a folder change from [oldDirectory] to [newDirectory]; the file itself does not move. */
++    fun rebase(storedPath: String, oldDirectory: File, newDirectory: File): String =
++        toStoredPath(toAbsolutePath(storedPath, oldDirectory), newDirectory);
++
++    /** Finds a file named [name] in "[folder]/Grayjay Downloads" or in [folder]. */
++    fun findByName(name: String, folder: File): File? =
++        listOf(File(File(folder, SUBFOLDER_NAME), name), File(folder, name)).firstOrNull { it.isFile };
++
++    /** Returns the absolute path of [storedPath], resolved against [downloadsDirectory]. */
++    fun toAbsolutePath(storedPath: String, downloadsDirectory: File): String =
++        resolve(storedPath, downloadsDirectory).absolutePath;
++}
+diff --git a/app/src/main/java/com/futo/platformplayer/downloads/MissingDownloadActions.kt b/app/src/main/java/com/futo/platformplayer/downloads/MissingDownloadActions.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..47862f61ce9ef06985233ccfc673528f746994ed
+--- /dev/null
++++ b/app/src/main/java/com/futo/platformplayer/downloads/MissingDownloadActions.kt
+@@ -0,0 +1,36 @@
++package com.futo.platformplayer.downloads
++
++import com.futo.platformplayer.R
++import com.futo.platformplayer.UIDialogs
++import com.futo.platformplayer.activities.MainActivity
++import com.futo.platformplayer.states.StateDownloads
++import java.io.File
++
++/** Actions for a downloaded item whose files are not found. The item is never removed without the user. */
++object MissingDownloadActions {
++    fun show(activity: MainActivity, item: VideoLocal) {
++        val location = StateDownloads.instance.getMissingLocation(item);
++        UIDialogs.showDialog(activity, R.drawable.ic_warning_yellow, "Video file is missing",
++            "Grayjay cannot find the files of \"${item.name}\" at:\n$location\n\nIf they are on an SD card, put the card in. Then use one of these actions.",
++            null, -1,
++            UIDialogs.Action("Remove", {
++                UIDialogs.showConfirmationDialog(activity, "Remove \"${item.name}\" from downloads?", {
++                    StateDownloads.instance.deleteCachedVideo(item.id);
++                });
++            }, UIDialogs.ActionStyle.DANGEROUS_TEXT),
++            UIDialogs.Action("Find folder", { findFolder(activity) }),
++            UIDialogs.Action("Download again", {
++                StateDownloads.instance.downloadAgain(item);
++            }, UIDialogs.ActionStyle.PRIMARY));
++    }
++
++    /** Lets the user pick the folder that has the files now (for example, after a card or folder change). */
++    fun findFolder(activity: MainActivity) {
++        DownloadFolderPicker.pickFolderPath(activity) { path ->
++            val fixed = StateDownloads.instance.relinkMissing(File(path));
++            val stillMissing = StateDownloads.instance.getDownloadedVideos().count { StateDownloads.instance.isMissing(it) };
++            UIDialogs.showDialogOk(activity, R.drawable.ic_folder,
++                "Found the files of $fixed downloaded videos." + (if (stillMissing > 0) "\n$stillMissing are still missing." else ""));
++        };
++    }
++}
+diff --git a/app/src/main/java/com/futo/platformplayer/downloads/VideoDownload.kt b/app/src/main/java/com/futo/platformplayer/downloads/VideoDownload.kt
+index 41b2a8c381a36c1d70173f05d86f4d57ba32fdcd..b0668f3ea7b27f53f0b6180d4423c758d59133a3 100644
+--- a/app/src/main/java/com/futo/platformplayer/downloads/VideoDownload.kt
++++ b/app/src/main/java/com/futo/platformplayer/downloads/VideoDownload.kt
+@@ -486,7 +486,8 @@ class VideoDownload {
+         Logger.i(TAG, "VideoDownload Download [${name}]");
+         if(videoDetails == null || (videoSourceToUse == null && audioSourceToUse == null))
+             throw IllegalStateException("Missing information for download to complete");
+-        val downloadDir = StateDownloads.instance.getDownloadsDirectory();
++        val downloadDir = StateDownloads.instance.prepareDownloadsDirectory();
++        StateDownloads.instance.checkFreeSpace(downloadDir, estimateDownloadBytes());
+
+         if(videoDetails!!.id.value == null)
+             throw IllegalStateException("Video has no id");
+@@ -1855,6 +1856,13 @@ class VideoDownload {
+         throw lastException!!
+     }
+
++    /** Rough size of the files to download: bitrate x duration. 0 if not known. */
++    private fun estimateDownloadBytes(): Long {
++        val durationSeconds = videoDetails?.duration ?: 0L;
++        val bitrate = ((videoSourceToUse?.bitrate ?: 0) + (audioSourceToUse?.bitrate ?: 0)).toLong();
++        return DownloadPaths.estimateBytes(bitrate, durationSeconds);
++    }
++
+     fun validate() {
+         Logger.i(TAG, "VideoDownload Validate [${name}]");
+         if(videoSourceToUse != null) {
+@@ -1890,9 +1898,10 @@ class VideoDownload {
+     fun complete() {
+         Logger.i(TAG, "VideoDownload Complete [${name}]");
+         val existing = StateDownloads.instance.getCachedVideo(id);
+-        val localVideoSource = videoFilePath?.let { LocalVideoSource.fromSource(videoSourceToUse!!, it, videoFileSize ?: 0, videoOverrideContainer) };
+-        val localAudioSource = audioFilePath?.let { LocalAudioSource.fromSource(overrideResultAudioSource ?: audioSourceToUse!!, it, audioFileSize ?: 0, audioOverrideContainer) };
+-        val localSubtitleSource = subtitleFilePath?.let { LocalSubtitleSource.fromSource(subtitleSource!!, it) };
++        //Items store file names relative to the download folder, so the folder can move.
++        val localVideoSource = videoFilePath?.let { LocalVideoSource.fromSource(videoSourceToUse!!, StateDownloads.instance.toStoredPath(it), videoFileSize ?: 0, videoOverrideContainer) };
++        val localAudioSource = audioFilePath?.let { LocalAudioSource.fromSource(overrideResultAudioSource ?: audioSourceToUse!!, StateDownloads.instance.toStoredPath(it), audioFileSize ?: 0, audioOverrideContainer) };
++        val localSubtitleSource = subtitleFilePath?.let { LocalSubtitleSource.fromSource(subtitleSource!!, StateDownloads.instance.toStoredPath(it)) };
+
+         if(localVideoSource != null && videoSourceToUse != null && videoSourceToUse is IStreamMetaDataSource)
+             localVideoSource.streamMetaData = (videoSourceToUse as IStreamMetaDataSource).streamMetaData;
+@@ -1909,6 +1918,7 @@ class VideoDownload {
+             localAudioSource.streamMetaData = audioStreamMetaData;
+
+         if(existing != null) {
++            StateDownloads.instance.dropMissingSources(existing);
+             existing.videoSerialized = videoDetails!!;
+             if(localVideoSource != null) {
+                 val newVideos = ArrayList(existing.videoSource);
+diff --git a/app/src/main/java/com/futo/platformplayer/downloads/VideoExport.kt b/app/src/main/java/com/futo/platformplayer/downloads/VideoExport.kt
+index 2cda9423f01908a4bdc1922e09ffa0cd68699823..e16cbcd2b8156393e3d9d8ddd74c62791535e522 100644
+--- a/app/src/main/java/com/futo/platformplayer/downloads/VideoExport.kt
++++ b/app/src/main/java/com/futo/platformplayer/downloads/VideoExport.kt
+@@ -78,7 +78,7 @@ class VideoExport {
+             val sourcePath: String
+             val mimeType: String
+             if (audioOnly) {
+-                val input = a?.filePath ?: v?.filePath
++                val input = a?.absoluteFilePath ?: v?.absoluteFilePath
+                     ?: throw IOException("No audio or video source to export")
+                 val temp = createAudioTemporaryFile(context)
+                 temporaryFile = temp
+@@ -88,15 +88,15 @@ class VideoExport {
+             } else if (listOfNotNull(v, a, s).size > 1) {
+                 val temp = File.createTempFile("video-export-", ".mp4", context.cacheDir)
+                 temporaryFile = temp
+-                combine(a?.filePath, v?.filePath, s?.filePath, temp.absolutePath,
++                combine(a?.absoluteFilePath, v?.absoluteFilePath, s?.absoluteFilePath, temp.absolutePath,
+                     videoLocal.duration.toDouble(), onProgress)
+                 sourcePath = temp.absolutePath
+                 mimeType = "video/mp4"
+             } else if (v != null) {
+-                sourcePath = v.filePath
++                sourcePath = v.absoluteFilePath
+                 mimeType = if (v.container == "application/vnd.apple.mpegurl") "video/mp4" else v.container
+             } else if (a != null) {
+-                sourcePath = a.filePath
++                sourcePath = a.absoluteFilePath
+                 mimeType = if (a.container == "application/vnd.apple.mpegurl") "audio/mp4" else a.container
+             } else {
+                 throw IOException("No audio or video source to export")
+diff --git a/app/src/main/java/com/futo/platformplayer/downloads/VideoLocal.kt b/app/src/main/java/com/futo/platformplayer/downloads/VideoLocal.kt
+index b3b877abf23661d066404d63b95e678af41b36e6..5d88d771e2d01fc6b6b8e75401b0bc11639dd135 100644
+--- a/app/src/main/java/com/futo/platformplayer/downloads/VideoLocal.kt
++++ b/app/src/main/java/com/futo/platformplayer/downloads/VideoLocal.kt
+@@ -24,8 +24,8 @@ import com.futo.platformplayer.api.media.models.video.IPlatformVideoDetails
+ import com.futo.platformplayer.api.media.models.video.SerializedPlatformVideoDetails
+ import com.futo.platformplayer.api.media.structures.IPager
+ import com.futo.platformplayer.serializers.OffsetDateTimeNullableSerializer
++import com.futo.platformplayer.states.StateDownloads
+ import com.futo.platformplayer.stores.v2.IStoreItem
+-import java.io.File
+ import java.time.OffsetDateTime
+
+ //TODO: Better name
+@@ -117,21 +117,29 @@ class VideoLocal: IPlatformVideoDetails, IStoreItem {
+         }.firstOrNull();
+     }
+
+-    override fun onDelete() {
+-        for(srcFile in videoSource) {
+-            val file = File(srcFile.filePath);
+-            if (file.exists())
+-                file.delete();
++    /** All stored file paths of this item: video, audio and subtitle files. */
++    fun getFilePaths(): List<String> =
++        videoSource.map { it.filePath } + audioSource.map { it.filePath } + subtitlesSources.map { it.filePath };
++
++    /** Replaces each stored file path with [map] of it. Returns true if a path changed. */
++    fun mapFilePaths(map: (String) -> String): Boolean {
++        var changed = false;
++        val newVideos = ArrayList(videoSource.map { src -> map(src.filePath).let { if (it != src.filePath) { changed = true; src.withFilePath(it) } else src } });
++        val newAudios = ArrayList(audioSource.map { src -> map(src.filePath).let { if (it != src.filePath) { changed = true; src.withFilePath(it) } else src } });
++        val newSubtitles = ArrayList(subtitlesSources.map { src -> map(src.filePath).let { if (it != src.filePath) { changed = true; src.withFilePath(it) } else src } });
++        if (changed) {
++            videoSource = newVideos;
++            audioSource = newAudios;
++            subtitlesSources = newSubtitles;
+         }
+-        for(srcFile in audioSource) {
+-            val file = File(srcFile.filePath);
+-            if (file.exists())
+-                file.delete();
+-        }
+-        for(srcFile in subtitlesSources) {
+-            val file = File(srcFile.filePath);
++        return changed;
++    }
++
++    override fun onDelete() {
++        for (path in getFilePaths()) {
++            val file = StateDownloads.instance.resolveFile(path);
+             if (file.exists())
+                 file.delete();
+         }
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/VideoDetailView.kt b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/VideoDetailView.kt
+index 75b905732b36a0343f6fb38ee8850d79d4bbe603..03cffd4c8860a05c46ffebca2f27badafe646b97 100644
+--- a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/VideoDetailView.kt
++++ b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/VideoDetailView.kt
+@@ -2042,6 +2042,8 @@ class VideoDetailView : ConstraintLayout {
+                         _player.seekTo(resumePositionMs);
+                     } catch (e: Throwable) {
+                         Logger.e(TAG, "loadCurrentVideo failed", e)
++                        if (videoSource is LocalVideoSource || audioSource is LocalAudioSource)
++                            UIDialogs.showDialogOk(context, R.drawable.ic_warning_yellow, e.message ?: "File not found");
+                     }
+                 }
+             }
+diff --git a/app/src/main/java/com/futo/platformplayer/states/StateDownloads.kt b/app/src/main/java/com/futo/platformplayer/states/StateDownloads.kt
+index eaae30d5048638bb97ad3a7128e0cfbacf9d6fdc..7ada1679781b4785efd1678db4a2a774949c8a86 100644
+--- a/app/src/main/java/com/futo/platformplayer/states/StateDownloads.kt
++++ b/app/src/main/java/com/futo/platformplayer/states/StateDownloads.kt
+@@ -3,6 +3,8 @@ package com.futo.platformplayer.states
+ import android.content.ContentResolver
+ import android.content.Intent
+ import android.content.Context
++import android.os.Build
++import android.os.Environment
+ import android.net.Uri
+ import android.os.StatFs
+ import androidx.documentfile.provider.DocumentFile
+@@ -25,6 +27,8 @@ import com.futo.platformplayer.api.media.models.subtitles.ISubtitleSource
+ import com.futo.platformplayer.api.media.models.video.IPlatformVideo
+ import com.futo.platformplayer.api.media.models.video.IPlatformVideoDetails
+ import com.futo.platformplayer.constructs.Event0
++import com.futo.platformplayer.downloads.DownloadMover
++import com.futo.platformplayer.downloads.DownloadPaths
+ import com.futo.platformplayer.downloads.ExportType
+ import com.futo.platformplayer.downloads.PlaylistDownloadDescriptor
+ import com.futo.platformplayer.downloads.PlaylistExportSync
+@@ -36,10 +40,12 @@ import com.futo.platformplayer.logging.Logger
+ import com.futo.platformplayer.models.DiskUsage
+ import com.futo.platformplayer.models.Playlist
+ import com.futo.platformplayer.models.PlaylistDownloaded
++import com.futo.platformplayer.exceptions.DownloadException
+ import com.futo.platformplayer.services.DownloadService
+ import com.futo.platformplayer.share
+ import com.futo.platformplayer.stores.FragmentedStorage
+ import com.futo.platformplayer.stores.v2.ManagedStore
++import com.futo.platformplayer.toHumanBytesSize
+ import kotlinx.coroutines.CoroutineStart
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.NonCancellable
+@@ -56,8 +62,7 @@ import java.util.UUID
+  * Used to maintain downloads
+  */
+ class StateDownloads {
+-    private val _downloadsDirectory: File = FragmentedStorage.getOrCreateDirectory("downloads");
+-    private val _downloadsStat = StatFs(_downloadsDirectory.absolutePath);
++    private val _internalDownloadsDirectory: File = FragmentedStorage.getOrCreateDirectory("downloads");
+
+     private val _downloaded = FragmentedStorage.storeJson<VideoLocal>("downloaded")
+         .withOnModified({
+@@ -97,11 +102,223 @@ class StateDownloads {
+     }
+
+     fun getTotalUsage(reload: Boolean): DiskUsage {
+-        if(reload)
+-            _downloadsStat.restat(_downloadsDirectory.absolutePath);
+-        val usage = _downloadsDirectory.listFiles()?.sumOf { it.length() } ?: 0;
+-        val available = _downloadsStat.availableBytes;
+-        return DiskUsage(usage, available);
++        val directories = listOf(_internalDownloadsDirectory, getDownloadsDirectory()).distinctBy { it.absolutePath };
++        val usage = directories.sumOf { dir -> dir.listFiles()?.sumOf { it.length() } ?: 0L };
++        return DiskUsage(usage, getAvailableBytes(getDownloadsDirectory()));
++    }
++
++    /** Free bytes in [directory], or 0 if it is not mounted. */
++    fun getAvailableBytes(directory: File): Long {
++        return try {
++            if (directory.exists()) StatFs(directory.absolutePath).availableBytes else 0L;
++        } catch (ex: Throwable) {
++            Logger.w(TAG, "Failed to read free space of [${directory.absolutePath}]", ex);
++            0L;
++        }
++    }
++
++    /** The folder the user picked in settings, or null when downloads stay in app storage. */
++    fun getPickedFolder(): File? = Settings.instance.downloads.downloadFolderPath?.let { File(it) };
++
++    /** The folder new downloads go to. A picked folder can be missing (for example, SD card out). */
++    fun getDownloadsDirectory(): File {
++        return getPickedFolder()?.let { File(it, DownloadPaths.SUBFOLDER_NAME) } ?: _internalDownloadsDirectory;
++    }
++
++    fun isDownloadsDirectoryAvailable(): Boolean {
++        val picked = getPickedFolder() ?: return true;
++        if (!hasAllFilesAccess())
++            return false;
++        val dir = File(picked, DownloadPaths.SUBFOLDER_NAME);
++        return picked.isDirectory && (dir.isDirectory || dir.mkdirs()) && dir.canWrite();
++    }
++
++    /** Returns the download folder, ready to write to. Throws if it is not available. */
++    fun prepareDownloadsDirectory(): File {
++        val dir = getDownloadsDirectory();
++        if (!isDownloadsDirectoryAvailable())
++            throw DownloadException("Download folder is not available: ${dir.absolutePath}. Insert the SD card, allow \"All files access\", or pick another folder in Settings > Downloads.", true);
++        if (getPickedFolder() != null)
++            claimDownloadsDirectory(dir);
++        return dir;
++    }
++
++    /** Throws if [directory] has less than [estimatedBytes] free, plus a margin. */
++    fun checkFreeSpace(directory: File, estimatedBytes: Long) {
++        val available = getAvailableBytes(directory);
++        val needed = estimatedBytes.coerceAtLeast(0) + FREE_SPACE_MARGIN_BYTES;
++        if (available < needed)
++            throw DownloadException("Not enough free space in ${directory.absolutePath}: needs about ${needed.toHumanBytesSize()}, ${available.toHumanBytesSize()} free.", true);
++    }
++
++    /** A picked folder needs "All files access" (Android 11+). */
++    fun hasAllFilesAccess(): Boolean =
++        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager();
++
++    fun resolveFile(storedPath: String): File = DownloadPaths.resolve(storedPath, getDownloadsDirectory());
++    fun toStoredPath(absolutePath: String): String = DownloadPaths.toStoredPath(absolutePath, getDownloadsDirectory());
++
++    /**
++     * Sets the download folder ([path] null = app storage). Existing items keep working:
++     * their file names are pinned to the old folder as absolute paths. Files that are
++     * already in the new folder get relative names.
++     */
++    fun changeDownloadFolder(path: String?) {
++        val oldDirectory = getDownloadsDirectory();
++        Settings.instance.downloads.downloadFolderPath = path;
++        Settings.instance.save();
++
++        val newDirectory = getDownloadsDirectory();
++        for (item in getDownloadedVideos()) {
++            if (item.mapFilePaths { DownloadPaths.rebase(it, oldDirectory, newDirectory) })
++                _downloaded.save(item);
++        }
++
++        Logger.i(TAG, "Download folder changed from [${oldDirectory.absolutePath}] to [${getDownloadsDirectory().absolutePath}]");
++
++        if (path != null && isDownloadsDirectoryAvailable())
++            claimDownloadsDirectory(getDownloadsDirectory());
++        onDownloadedChanged.emit();
++    }
++
++    /** Files of [item] that are not found (SD card out, folder moved, file deleted by hand). */
++    fun getMissingFiles(item: VideoLocal): List<File> =
++        (item.videoSource.map { it.filePath } + item.audioSource.map { it.filePath }).map { resolveFile(it) }.filter { !it.isFile };
++
++    fun isMissing(item: VideoLocal): Boolean = getMissingFiles(item).isNotEmpty();
++
++    /** Folder where the missing files of [item] are expected. */
++    fun getMissingLocation(item: VideoLocal): String =
++        getMissingFiles(item).firstOrNull()?.parentFile?.absolutePath ?: getDownloadsDirectory().absolutePath;
++
++    /**
++     * Looks for missing files by name in [folder] and in its "Grayjay Downloads" subfolder,
++     * and points the items to the files it finds. Returns the number of items fixed.
++     */
++    fun relinkMissing(folder: File): Int {
++        var fixed = 0;
++        for (item in getDownloadedVideos()) {
++            if (!isMissing(item))
++                continue;
++            val changed = item.mapFilePaths { stored ->
++                if (resolveFile(stored).isFile)
++                    return@mapFilePaths stored;
++                val found = DownloadPaths.findByName(File(stored).name, folder);
++                if (found != null) toStoredPath(found.absolutePath) else stored;
++            };
++            if (changed) {
++                _downloaded.save(item);
++                if (!isMissing(item))
++                    fixed++;
++            }
++        }
++        onDownloadedChanged.emit();
++        return fixed;
++    }
++
++    /** Removes the sources of [item] whose files are missing, so a new download can replace them. */
++    fun dropMissingSources(item: VideoLocal) {
++        item.videoSource = ArrayList(item.videoSource.filter { resolveFile(it.filePath).isFile });
++        item.audioSource = ArrayList(item.audioSource.filter { resolveFile(it.filePath).isFile });
++        item.subtitlesSources = ArrayList(item.subtitlesSources.filter { resolveFile(it.filePath).isFile });
++    }
++
++    /** Queues a new download of [item] with the same quality. The item stays in the list until the new files arrive. */
++    fun downloadAgain(item: VideoLocal) {
++        val pixels = item.videoSource.maxOfOrNull { it.width * it.height }?.toLong();
++        val bitrate = item.audioSource.maxOfOrNull { it.bitrate }?.toLong();
++        download(VideoDownload(item.videoSerialized, pixels, bitrate));
++    }
++
++    /** Items with at least one file that exists outside the current download folder. */
++    fun getItemsOutsideDownloadsDirectory(): List<VideoLocal> {
++        val mover = DownloadMover(getDownloadsDirectory());
++        return getDownloadedVideos().filter { item ->
++            item.getFilePaths().map { resolveFile(it) }.any { it.isFile && !mover.isInTarget(it) }
++        };
++    }
++
++    class MoveResult(val movedItems: Int, val totalItems: Int, val error: Throwable?);
++
++    /**
++     * Moves the files of all items into the current download folder.
++     * Per item: copy each file, check it, save the item with the new names, then delete the old files.
++     * On an error it stops; the old files stay and a new run continues where it stopped.
++     */
++    fun moveDownloadsToCurrentFolder(onProgress: (itemIndex: Int, itemCount: Int, fraction: Double) -> Unit, isCancelled: () -> Boolean = { false }): MoveResult {
++        if (DownloadService.getService() != null)
++            return MoveResult(0, 0, IllegalStateException("Downloads are running. Wait until they finish, then try again."));
++
++        val items = getItemsOutsideDownloadsDirectory();
++        var moved = 0;
++        try {
++            val directory = prepareDownloadsDirectory();
++            val mover = DownloadMover(directory);
++            val sources = items.flatMap { item -> item.getFilePaths().map { resolveFile(it) }.filter { it.isFile && !mover.isInTarget(it) } };
++            checkFreeSpace(directory, DownloadMover.bytesNeeded(sources, directory));
++
++            val totalBytes = sources.sumOf { it.length() }.coerceAtLeast(1L);
++            var doneBytes = 0L;
++            val oldFolders = HashSet<File>();
++            for ((index, item) in items.withIndex()) {
++                val copied = LinkedHashMap<String, Pair<File, File>>();
++                for (storedPath in item.getFilePaths()) {
++                    val source = resolveFile(storedPath);
++                    if (!source.isFile || mover.isInTarget(source))
++                        continue;
++                    val target = mover.copyIntoTarget(source, { bytes ->
++                        doneBytes += bytes;
++                        onProgress(index, items.size, doneBytes.toDouble() / totalBytes);
++                    }, isCancelled);
++                    copied[storedPath] = Pair(source, target);
++                }
++
++                item.mapFilePaths { path -> copied[path]?.let { toStoredPath(it.second.absolutePath) } ?: path };
++                _downloaded.save(item);
++
++                for ((source, target) in copied.values) {
++                    if (!mover.deleteSource(source, target))
++                        Logger.w(TAG, "Did not delete old file [${source.absolutePath}] after move");
++                    source.parentFile?.let { oldFolders.add(it) };
++                }
++                moved++;
++            }
++            oldFolders.forEach { removeEmptyGrayjayFolder(it) };
++        } catch (ex: Throwable) {
++            Logger.e(TAG, "Move of downloads stopped after $moved of ${items.size} items", ex);
++            onDownloadedChanged.emit();
++            return MoveResult(moved, items.size, ex);
++        }
++        onDownloadedChanged.emit();
++        return MoveResult(moved, items.size, null);
++    }
++
++    /** Deletes an old "Grayjay Downloads" folder if only Grayjay's own marker files are in it. */
++    private fun removeEmptyGrayjayFolder(folder: File) {
++        if (folder.name != DownloadPaths.SUBFOLDER_NAME || folder.absolutePath == getDownloadsDirectory().absolutePath)
++            return;
++        val files = folder.listFiles() ?: return;
++        if (files.all { it.isFile && it.name in KEEP_FILE_NAMES }) {
++            files.forEach { it.delete() };
++            folder.delete();
++        }
++    }
++
++    /** Writes the owner file if the folder has none. Returns true if this install owns the folder. */
++    private fun claimDownloadsDirectory(directory: File): Boolean {
++        val ownerFile = File(directory, DownloadPaths.OWNER_FILE_NAME);
++        val packageName = StateApp.instance.contextOrNull?.packageName ?: return false;
++        return try {
++            if (!ownerFile.exists())
++                ownerFile.writeText(packageName);
++            val readme = File(directory, DownloadPaths.README_FILE_NAME);
++            if (!readme.exists())
++                readme.writeText(DownloadPaths.readmeText(directory.absolutePath));
++            ownerFile.readText().trim() == packageName;
++        } catch (ex: Throwable) {
++            Logger.w(TAG, "Failed to read or write owner file in [${directory.absolutePath}]", ex);
++            false;
++        }
+     }
+
+     fun getCachedVideo(id: PlatformID): VideoLocal? {
+@@ -432,7 +649,10 @@ class StateDownloads {
+         if(_downloading.hasItem { it.videoEither.url == videoState.videoEither.url })
+             throw IllegalStateException("Video [${videoState.name}] is already queued for download");
+
+-        val existing = getCachedVideo(videoState.id);
++        val existing = getCachedVideo(videoState.id)?.let { item ->
++            //Missing files do not count: a new download replaces them.
++            if (isMissing(item)) null else item
++        };
+         if(existing != null) {
+             //Verify for better video
+             val targetPx = if(videoState.targetPixelCount != null)
+@@ -491,21 +711,34 @@ class StateDownloads {
+
+     fun cleanupDownloads(): Pair<Int, Long> {
+         val expected = getDownloadedVideos();
+-        val validFiles = HashSet(expected.flatMap { e ->
+-            e.videoSource.map { it.filePath } +
+-            e.audioSource.map { it.filePath } +
+-            e.subtitlesSources.map { it.filePath }});
++        val validFiles = HashSet(expected.flatMap { e -> e.getFilePaths().map { resolveFile(it).absolutePath } });
++
++        val directories = arrayListOf(_internalDownloadsDirectory);
++        //In a picked folder, only touch Grayjay's own subfolder, and only if this install owns it.
++        val picked = getPickedFolder();
++        if (picked != null) {
++            val pickedDirectory = File(picked, DownloadPaths.SUBFOLDER_NAME);
++            if (pickedDirectory.isDirectory && hasAllFilesAccess() && claimDownloadsDirectory(pickedDirectory))
++                directories.add(pickedDirectory);
++            else
++                Logger.i(TAG, "Skipping cleanup of [${pickedDirectory.absolutePath}] (not available or owned by another install)");
++        }
+
+         var totalDeleted: Long = 0;
+         var totalDeletedCount = 0;
+-        _downloadsDirectory.listFiles()?.let {
+-            for(file in it) {
+-                val absUrl = file.absolutePath;
+-                if(!validFiles.contains(absUrl)) {
+-                    Logger.i("StateDownloads", "Deleting unresolved ${file.name}");
+-                    totalDeletedCount++;
+-                    totalDeleted += file.length();
+-                    file.delete();
++        for (directory in directories) {
++            val isPicked = directory != _internalDownloadsDirectory;
++            directory.listFiles()?.let {
++                for(file in it) {
++                    if (isPicked && (!file.isFile || file.name in KEEP_FILE_NAMES))
++                        continue;
++                    val absUrl = file.absolutePath;
++                    if(!validFiles.contains(absUrl)) {
++                        Logger.i("StateDownloads", "Deleting unresolved ${file.name}");
++                        totalDeletedCount++;
++                        totalDeleted += file.length();
++                        file.delete();
++                    }
+                 }
+             }
+         }
+@@ -639,10 +872,6 @@ class StateDownloads {
+         PENDING, EXPORTING, SYNCED, FAILED
+     }
+
+-    fun getDownloadsDirectory(): File{
+-        return _downloadsDirectory;
+-    }
+-
+     fun exportPlaylist(context: Context, playlistId: String) {
+         if(context is IWithResultLauncher)
+             StateApp.instance.requestDirectoryAccess(context, "Export Playlist", "To export playlist to directory", null) {
+@@ -740,6 +969,8 @@ class StateDownloads {
+
+     companion object {
+         const val TAG = "StateDownloads";
++        private const val FREE_SPACE_MARGIN_BYTES = 50L * 1024 * 1024;
++        private val KEEP_FILE_NAMES = setOf(DownloadPaths.OWNER_FILE_NAME, DownloadPaths.README_FILE_NAME);
+
+         private var _instance : StateDownloads? = null;
+         val instance : StateDownloads
+diff --git a/app/src/main/java/com/futo/platformplayer/views/adapters/viewholders/VideoDownloadViewHolder.kt b/app/src/main/java/com/futo/platformplayer/views/adapters/viewholders/VideoDownloadViewHolder.kt
+index 5be5a4b0f4c4cd042557331805008f8755ccecc5..9f0131ed9ca4c334f6d1021440535865a4644c94 100644
+--- a/app/src/main/java/com/futo/platformplayer/views/adapters/viewholders/VideoDownloadViewHolder.kt
++++ b/app/src/main/java/com/futo/platformplayer/views/adapters/viewholders/VideoDownloadViewHolder.kt
+@@ -10,6 +10,7 @@ import android.widget.TextView
+ import com.futo.platformplayer.*
+ import com.futo.platformplayer.activities.MainActivity
+ import com.futo.platformplayer.constructs.Event1
++import com.futo.platformplayer.downloads.MissingDownloadActions
+ import com.futo.platformplayer.downloads.VideoLocal
+ import com.futo.platformplayer.images.GlideHelper.Companion.loadThumbnails
+ import com.futo.platformplayer.states.StateApp
+@@ -33,12 +34,20 @@ class VideoDownloadViewHolder(_viewGroup: ViewGroup) : AnyAdapter.AnyViewHolder<
+     private val _videoDelete: LinearLayout = _view.findViewById(R.id.downloaded_video_delete);
+     private val _videoExport: LinearLayout = _view.findViewById(R.id.button_export);
+     private val _videoSize: TextView = _view.findViewById(R.id.downloaded_video_size);
++    private val _missingBadge: TextView = _view.findViewById(R.id.downloaded_missing_badge);
++    private val _thumbnailContainer: android.view.View = _view.findViewById(R.id.layout_video_thumbnail);
++    private val _textContainer: android.view.View = _view.findViewById(R.id.layout_text_container);
++    private var _isMissing = false;
+
+     val onClick = Event1<VideoLocal>();
+
+     init {
+         _view.setOnClickListener {
+-            _video?.let { onClick.emit(it) }
++            val v = _video ?: return@setOnClickListener;
++            if (_isMissing && _view.context is MainActivity)
++                MissingDownloadActions.show(_view.context as MainActivity, v);
++            else
++                onClick.emit(v);
+         };
+         _videoDelete.setOnClickListener {
+             val id = _video?.id ?: return@setOnClickListener;
+@@ -90,6 +99,16 @@ class VideoDownloadViewHolder(_viewGroup: ViewGroup) : AnyAdapter.AnyViewHolder<
+
+         _videoInfo.text = tokens.joinToString(" • ");
+
++        //Files can be missing (SD card out, file deleted). Keep the item, show it grey.
++        _isMissing = StateDownloads.instance.isMissing(value);
++        _missingBadge.visibility = if (_isMissing) android.view.View.VISIBLE else android.view.View.GONE;
++        _thumbnailContainer.alpha = if (_isMissing) 0.4f else 1f;
++        _textContainer.alpha = if (_isMissing) 0.5f else 1f;
++        _videoExport.visibility = if (_isMissing) android.view.View.GONE else android.view.View.VISIBLE;
++        _videoAddToQueue.visibility = if (_isMissing) android.view.View.GONE else android.view.View.VISIBLE;
++        if (_isMissing)
++            _videoInfo.text = "Missing: " + StateDownloads.instance.getMissingLocation(value);
++
+         _videoImage.loadThumbnails(value.thumbnails, true) {
+             it.placeholder(R.drawable.placeholder_video_thumbnail)
+                 .into(_videoImage);
+diff --git a/app/src/main/java/com/futo/platformplayer/views/fields/ButtonField.kt b/app/src/main/java/com/futo/platformplayer/views/fields/ButtonField.kt
+index a7e142f8c2fb6c8fabd97f80429db69d0ad300a5..4b3b2546097f2356854a3b9182254c62b29a3cab 100644
+--- a/app/src/main/java/com/futo/platformplayer/views/fields/ButtonField.kt
++++ b/app/src/main/java/com/futo/platformplayer/views/fields/ButtonField.kt
+@@ -19,6 +19,11 @@ import java.lang.reflect.Method
+ @Retention(AnnotationRetention.RUNTIME)
+ annotation class FormFieldButton(val drawable: Int = 0)
+
++/** Subtitle of a button from a no-argument String method on the same object, read when the form is built. */
++@Target(AnnotationTarget.FUNCTION)
++@Retention(AnnotationRetention.RUNTIME)
++annotation class FormFieldDynamicSubtitle(val method: String)
++
+ class ButtonField : BigButton, IField {
+     override var descriptor: FormField? = null;
+     private var _obj : Any? = null;
+@@ -88,6 +93,11 @@ class ButtonField : BigButton, IField {
+             super.withPrimaryText(method.name);
+         if(attrButtonField != null)
+             super.withIcon(attrButtonField.drawable, false);
++        method.getAnnotation(FormFieldDynamicSubtitle::class.java)?.let { dyn ->
++            val text = try { obj.javaClass.getMethod(dyn.method).invoke(obj) as String? } catch (ex: Throwable) { null };
++            if (!text.isNullOrEmpty())
++                super.withSecondaryText(text).withSecondaryTextMaxLines(6);
++        }
+
+         return this;
+     }
+diff --git a/app/src/main/java/com/futo/platformplayer/views/video/FutoVideoPlayerBase.kt b/app/src/main/java/com/futo/platformplayer/views/video/FutoVideoPlayerBase.kt
+index d1e174437c10ca6a92031bc94a549f52344a34f1..cc000ee9a1ae1ee7e4cf94f4fd4a3a6ff50ee6aa 100644
+--- a/app/src/main/java/com/futo/platformplayer/views/video/FutoVideoPlayerBase.kt
++++ b/app/src/main/java/com/futo/platformplayer/views/video/FutoVideoPlayerBase.kt
+@@ -583,9 +583,9 @@ abstract class FutoVideoPlayerBase : RelativeLayout {
+     @OptIn(UnstableApi::class)
+     private fun swapVideoSourceLocal(videoSource: LocalVideoSource) {
+         Logger.i(TAG, "Loading VideoSource [Local]");
+-        val file = File(videoSource.filePath);
++        val file = File(videoSource.absoluteFilePath);
+         if(!file.exists())
+-            throw IllegalArgumentException("File for this video does not exist");
++            throw IllegalArgumentException("File not found at ${file.parent}. If it is on an SD card, put the card in, or open Downloads to find the folder.");
+         _lastVideoMediaSource = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+             .createMediaSource(MediaItem.fromUri(Uri.fromFile(file)));
+     }
+@@ -884,9 +884,9 @@ abstract class FutoVideoPlayerBase : RelativeLayout {
+     @OptIn(UnstableApi::class)
+     private fun swapAudioSourceLocal(audioSource: LocalAudioSource) {
+         Logger.i(TAG, "Loading AudioSource [Local]");
+-        val file = File(audioSource.filePath);
++        val file = File(audioSource.absoluteFilePath);
+         if(!file.exists())
+-            throw IllegalArgumentException("File for this audio does not exist");
++            throw IllegalArgumentException("File not found at ${file.parent}. If it is on an SD card, put the card in, or open Downloads to find the folder.");
+         _lastAudioMediaSource = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+             .createMediaSource(MediaItem.fromUri(Uri.fromFile(file)));
+     }
+diff --git a/app/src/main/res/layout/list_downloaded.xml b/app/src/main/res/layout/list_downloaded.xml
+index b6b370d405e82e6e0fd7e9650e8ed6c3ee285faa..b8a455136d2b534a92165fb37aa3bbb853aa78ea 100644
+--- a/app/src/main/res/layout/list_downloaded.xml
++++ b/app/src/main/res/layout/list_downloaded.xml
+@@ -81,6 +81,22 @@
+                 android:textStyle="normal" />
+         </LinearLayout>
+
++        <TextView
++            android:id="@+id/downloaded_missing_badge"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="top|start"
++            android:layout_marginStart="4dp"
++            android:layout_marginTop="4dp"
++            android:paddingStart="4dp"
++            android:paddingEnd="4dp"
++            android:background="@drawable/background_thumbnail_duration"
++            android:backgroundTint="#C62828"
++            android:text="@string/missing"
++            android:textColor="#FFFFFF"
++            android:textSize="10dp"
++            android:visibility="gone" />
++
+         <com.futo.platformplayer.views.platform.PlatformIndicator
+             android:layout_width="wrap_content"
+             android:layout_height="wrap_content"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 72b5407aa5d75479d9cb4129a10fa754a65ec23d..f57a178966f8966e9404cbd60824312f1ad2b76d 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -324,15 +324,15 @@
+     <string name="byte_range_download">ByteRange Download</string>
+     <string name="casting">Casting</string>
+     <string name="change_behavior_of_the_player">Change behavior of the player</string>
+-    <string name="change_external_downloads_directory">Change external Downloads directory</string>
+-    <string name="clear_external_downloads_directory">Clear external Downloads directory</string>
++    <string name="change_external_downloads_directory">Change export folder</string>
++    <string name="clear_external_downloads_directory">Clear export folder</string>
+     <string name="change_external_general_directory">Change external General directory</string>
+     <string name="change_tabs_visible_on_the_home_screen">Change tabs visible on the home screen</string>
+     <string name="link_handling">Link Handling</string>
+     <string name="allow_grayjay_to_handle_links">Allow Grayjay to handle links</string>
+     <string name="change_the_external_directory_for_general_files">Change the external directory for general files</string>
+-    <string name="clear_the_external_storage_for_download_files">Clear the external storage for download files</string>
+-    <string name="change_the_external_storage_for_download_files">Change the external storage for download files</string>
++    <string name="clear_the_external_storage_for_download_files">Clear the folder that Export saves copies to</string>
++    <string name="change_the_external_storage_for_download_files">Folder that Export saves copies to. Downloads do not go here; see Downloads > Download folder.</string>
+     <string name="clear_cookies">Clear Cookies</string>
+     <string name="clear_cookies_after_login">Clear Cookies after Login</string>
+     <string name="clear_cookies_after_login_desc">Deletes all cookies on the webview after login, this may be required for certain plugins to function properly.</string>
+@@ -1311,6 +1311,13 @@
+     <string name="import_from_file">Import from File</string>
+     <string name="save_profile_to_file_for_sharing">Save profile to file for sharing</string>
+     <string name="profile_saved_successfully">Profile saved successfully</string>
++    <string name="download_folder">Download folder</string>
++    <string name="download_folder_description">Folder for new downloads (phone or SD card). Needs \"All files access\".</string>
++    <string name="download_folder_app_storage">Use app storage</string>
++    <string name="download_folder_app_storage_description">Put new downloads in private app storage again (default)</string>
++    <string name="move_existing_downloads">Move existing downloads</string>
++    <string name="move_existing_downloads_description">Move downloaded videos into the download folder</string>
++    <string name="missing">Missing</string>
+     <string name="no_enabled_sources">No enabled sources</string>
+     <string name="enable_or_install_some_sources">Enable or install some sources</string>
+     <string name="this_grayjay_version_comes_without_any_sources">This Grayjay version comes without any sources, install sources externally or using the button below.</string>
+diff --git a/app/src/test/java/com/futo/platformplayer/DownloadMoverTests.kt b/app/src/test/java/com/futo/platformplayer/DownloadMoverTests.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b4e855c7761978d62035bc2c4365f7688774536
+--- /dev/null
++++ b/app/src/test/java/com/futo/platformplayer/DownloadMoverTests.kt
+@@ -0,0 +1,89 @@
++package com.futo.platformplayer
++
++import com.futo.platformplayer.downloads.DownloadMover
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.TemporaryFolder
++import java.io.File
++
++class DownloadMoverTests {
++    @get:Rule val tmp = TemporaryFolder();
++
++    private fun file(dir: File, name: String, size: Int, seed: Int = 1): File {
++        dir.mkdirs();
++        return File(dir, name).apply { writeBytes(ByteArray(size) { ((it * 31 + seed) % 251).toByte() }) };
++    }
++
++    @Test
++    fun copy_thenDeleteSource() {
++        val src = file(tmp.newFolder("old"), "a.mp4", 300_000);
++        val mover = DownloadMover(File(tmp.root, "new/Grayjay Downloads"));
++        var bytes = 0L;
++        val target = mover.copyIntoTarget(src, { bytes += it });
++        assertEquals(300_000L, bytes);
++        assertTrue(src.exists());
++        assertTrue(DownloadMover.sameContent(src, target));
++        assertFalse(File(target.parentFile, "a.mp4" + DownloadMover.TEMP_SUFFIX).exists());
++        assertTrue(mover.deleteSource(src, target));
++        assertFalse(src.exists());
++        assertTrue(target.exists());
++    }
++
++    @Test
++    fun resume_skipsFinishedCopy() {
++        val src = file(tmp.newFolder("old"), "a.mp4", 200_000);
++        val targetDir = tmp.newFolder("new");
++        val earlier = src.copyTo(File(targetDir, "a.mp4"));
++        val stamp = earlier.lastModified() - 10_000;
++        earlier.setLastModified(stamp);
++        val target = DownloadMover(targetDir).copyIntoTarget(src);
++        assertEquals(earlier, target);
++        assertEquals(stamp, target.lastModified());
++    }
++
++    @Test
++    fun foreignFileWithSameName_isKept() {
++        val src = file(tmp.newFolder("old"), "a.mp4", 100_000, seed = 1);
++        val targetDir = tmp.newFolder("new");
++        val foreign = file(targetDir, "a.mp4", 100_000, seed = 7);
++        val target = DownloadMover(targetDir).copyIntoTarget(src);
++        assertEquals("a (1).mp4", target.name);
++        assertTrue(foreign.exists());
++        assertFalse(DownloadMover.sameContent(src, foreign));
++    }
++
++    @Test
++    fun stop_keepsSourceAndRemovesTemp() {
++        val src = file(tmp.newFolder("old"), "a.mp4", 3_000_000);
++        val targetDir = tmp.newFolder("new");
++        var calls = 0;
++        try {
++            DownloadMover(targetDir).copyIntoTarget(src, {}, { calls++ > 1 });
++            fail("expected stop");
++        } catch (ex: InterruptedException) { }
++        assertTrue(src.exists());
++        assertEquals(0, targetDir.listFiles()!!.size);
++    }
++
++    @Test
++    fun deleteSource_refusesWhenTargetDiffers() {
++        val src = file(tmp.newFolder("old"), "a.mp4", 1000, seed = 1);
++        val other = file(tmp.newFolder("new"), "a.mp4", 1000, seed = 2);
++        assertFalse(DownloadMover(other.parentFile!!).deleteSource(src, other));
++        assertTrue(src.exists());
++        assertFalse(DownloadMover(src.parentFile!!).deleteSource(src, src));
++    }
++
++    @Test
++    fun volumeRoot_andBytesNeeded() {
++        assertEquals("/storage/emulated/0", DownloadMover.volumeRoot("/storage/emulated/0/Movies/x.mp4"));
++        assertEquals("/storage/1A2B-3C4D", DownloadMover.volumeRoot("/storage/1A2B-3C4D/Grayjay Downloads/x.mp4"));
++        assertEquals("/data", DownloadMover.volumeRoot("/data/user/0/app/files/downloads/x.mp4"));
++        val src = file(tmp.newFolder("old"), "a.mp4", 1234);
++        assertEquals(0L, DownloadMover.bytesNeeded(listOf(src), File(tmp.root, "x")));
++    }
++}
+diff --git a/app/src/test/java/com/futo/platformplayer/DownloadPathsTests.kt b/app/src/test/java/com/futo/platformplayer/DownloadPathsTests.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ab296d812508cda2636df0634521631f6204d38
+--- /dev/null
++++ b/app/src/test/java/com/futo/platformplayer/DownloadPathsTests.kt
+@@ -0,0 +1,66 @@
++package com.futo.platformplayer
++
++import com.futo.platformplayer.downloads.DownloadPaths
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++import java.io.File
++
++class DownloadPathsTests {
++    private val primary = "/storage/emulated/0";
++
++    @Test
++    fun treeDocumentIdToPath_mapsVolumes() {
++        assertEquals("/storage/emulated/0/Movies/GJ", DownloadPaths.treeDocumentIdToPath("primary:Movies/GJ", primary));
++        assertEquals("/storage/emulated/0", DownloadPaths.treeDocumentIdToPath("primary:", primary));
++        assertEquals("/storage/1A2B-3C4D/Videos", DownloadPaths.treeDocumentIdToPath("1A2B-3C4D:Videos/", primary));
++        assertEquals("/storage/emulated/0/Documents/x", DownloadPaths.treeDocumentIdToPath("home:x", primary));
++    }
++
++    @Test
++    fun treeDocumentIdToPath_rejectsBadIds() {
++        assertNull(DownloadPaths.treeDocumentIdToPath("raw:/storage/emulated/0/Download", primary));
++        assertNull(DownloadPaths.treeDocumentIdToPath("msf:12", primary));
++        assertNull(DownloadPaths.treeDocumentIdToPath("noseparator", primary));
++        assertNull(DownloadPaths.treeDocumentIdToPath("primary:a/../../etc", primary));
++    }
++
++    @Test
++    fun storedPath_isRelativeOnlyDirectlyInFolder() {
++        val dir = File("/storage/1A2B-3C4D/Videos/Grayjay Downloads");
++        assertEquals("abc [1920x1080].mp4", DownloadPaths.toStoredPath("${dir.absolutePath}/abc [1920x1080].mp4", dir));
++        assertEquals("/data/user/0/app/files/downloads/abc.mp4", DownloadPaths.toStoredPath("/data/user/0/app/files/downloads/abc.mp4", dir));
++        assertEquals("${dir.absolutePath}/sub/abc.mp4", DownloadPaths.toStoredPath("${dir.absolutePath}/sub/abc.mp4", dir));
++        assertEquals("rel.mp4", DownloadPaths.toStoredPath("rel.mp4", dir));
++    }
++
++    @Test
++    fun resolve_relativeFollowsFolder() {
++        assertEquals(File("/a/b/x.mp4"), DownloadPaths.resolve("x.mp4", File("/a/b")));
++        assertEquals(File("/c/x.mp4"), DownloadPaths.resolve("x.mp4", File("/c")));
++        assertEquals(File("/abs/x.mp4"), DownloadPaths.resolve("/abs/x.mp4", File("/c")));
++    }
++
++    @Test
++    fun rebase_pinsOldAndRelativizesNew() {
++        val oldDir = File("/data/files/downloads");
++        val newDir = File("/storage/X/Grayjay Downloads");
++        assertEquals("/data/files/downloads/a.mp4", DownloadPaths.rebase("a.mp4", oldDir, newDir));
++        assertEquals("b.mp4", DownloadPaths.rebase("/storage/X/Grayjay Downloads/b.mp4", oldDir, newDir));
++        assertEquals("c.mp4", DownloadPaths.rebase("c.mp4", newDir, newDir));
++    }
++
++    @Test
++    fun estimateBytes() {
++        assertEquals(0L, DownloadPaths.estimateBytes(0, 100));
++        assertEquals(0L, DownloadPaths.estimateBytes(8000, 0));
++        assertEquals(100_000L, DownloadPaths.estimateBytes(8000, 100));
++    }
++
++    @Test
++    fun readme_hasPathAndNotice() {
++        val text = DownloadPaths.readmeText("/storage/X/Grayjay Downloads");
++        org.junit.Assert.assertTrue(text.contains("/storage/X/Grayjay Downloads"));
++        org.junit.Assert.assertTrue(text.contains(DownloadPaths.UNINSTALL_NOTICE));
++    }
++}
+diff --git a/app/src/test/java/com/futo/platformplayer/DownloadRelinkTests.kt b/app/src/test/java/com/futo/platformplayer/DownloadRelinkTests.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae0cce21d526787de159d5d1df809e00c36edf3a
+--- /dev/null
++++ b/app/src/test/java/com/futo/platformplayer/DownloadRelinkTests.kt
+@@ -0,0 +1,25 @@
++package com.futo.platformplayer
++
++import com.futo.platformplayer.downloads.DownloadPaths
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.TemporaryFolder
++import java.io.File
++
++class DownloadRelinkTests {
++    @get:Rule val tmp = TemporaryFolder();
++
++    @Test
++    fun findByName_prefersGrayjaySubfolder() {
++        val root = tmp.newFolder("card");
++        val sub = File(root, DownloadPaths.SUBFOLDER_NAME).apply { mkdirs() };
++        val inSub = File(sub, "a.mp4").apply { writeText("x") };
++        File(root, "a.mp4").writeText("y");
++        File(root, "b.mp4").writeText("z");
++        assertEquals(inSub, DownloadPaths.findByName("a.mp4", root));
++        assertEquals(File(root, "b.mp4"), DownloadPaths.findByName("b.mp4", root));
++        assertNull(DownloadPaths.findByName("c.mp4", root));
++    }
++}

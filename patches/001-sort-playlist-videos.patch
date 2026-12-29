@@ -1,0 +1,226 @@
+From 544aad0aed45074f3d8702c2e22506a1a893cb7a Mon Sep 17 00:00:00 2001
+From: daniloti1 <danilo.ti@hotmail.com>
+Date: Tue, 29 Dec 2026 18:03:08 +1100
+Subject: [PATCH] Sort playlist videos
+
+---
+ .../models/video/SerializedPlatformVideo.kt   |  2 +
+ .../mainactivity/main/PlaylistFragment.kt     | 73 +++++++++++++++++++
+ .../mainactivity/main/VideoListEditorView.kt  | 13 ++++
+ .../platformplayer/states/StatePlaylists.kt   |  4 +-
+ app/src/main/res/drawable/ic_sort.xml         |  9 +++
+ .../res/layout/fragment_video_list_editor.xml | 17 +++++
+ app/src/main/res/values/strings.xml           |  1 +
+ 7 files changed, 118 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/main/res/drawable/ic_sort.xml
+
+diff --git a/app/src/main/java/com/futo/platformplayer/api/media/models/video/SerializedPlatformVideo.kt b/app/src/main/java/com/futo/platformplayer/api/media/models/video/SerializedPlatformVideo.kt
+index dd23d230bb40c0489ab558583c4de13b3d362d15..6c9b3d3994c87fe9d0e869a001b91f32b92a3f61 100644
+--- a/app/src/main/java/com/futo/platformplayer/api/media/models/video/SerializedPlatformVideo.kt
++++ b/app/src/main/java/com/futo/platformplayer/api/media/models/video/SerializedPlatformVideo.kt
+@@ -35,6 +35,8 @@ open class SerializedPlatformVideo(
+     override var playbackTime: Long = -1;
+     @kotlinx.serialization.Serializable(with = OffsetDateTimeNullableSerializer::class)
+     override var playbackDate: OffsetDateTime? = null;
++    @kotlinx.serialization.Serializable(with = OffsetDateTimeNullableSerializer::class)
++    var addedToPlaylistDateTime: OffsetDateTime? = OffsetDateTime.now();
+
+     override fun toJson() : String {
+         return Json.encodeToString(this);
+diff --git a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/PlaylistFragment.kt b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/PlaylistFragment.kt
+index bd171ffd6aa1053a8774f9e5a1bae2049b204557..46ab37a0956328d3a311e4a419cbd2c25be32a20 100644
+--- a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/PlaylistFragment.kt
++++ b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/PlaylistFragment.kt
+@@ -185,6 +185,79 @@ class PlaylistFragment : MainFragment() {
+                 );
+             };
+
++            setOnSort {
++                val playlist = _playlist ?: return@setOnSort;
++
++                UISlideOverlays.showOverlay(overlayContainer, "Sort " + context.getString(R.string.playlist) + " [${playlist.name}] by:", null, {},
++                    SlideUpMenuItem(
++                        context,
++                        R.drawable.ic_sort,
++                        "Name (Ascending)",
++                        "",
++                        tag = 1,
++                        call = {
++                            playlist.videos.sortBy { it.name }
++                            StatePlaylists.instance.createOrUpdatePlaylist(playlist);
++                            onShown(playlist)
++                        }),
++                    SlideUpMenuItem(
++                        context,
++                        R.drawable.ic_sort,
++                        "Name (Descending)",
++                        "",
++                        tag = 2,
++                        call = {
++                            playlist.videos.sortByDescending { it.name }
++                            StatePlaylists.instance.createOrUpdatePlaylist(playlist);
++                            onShown(playlist)
++                        }),
++                    SlideUpMenuItem(
++                        context,
++                        R.drawable.ic_sort,
++                        "Added Date (Oldest)",
++                        "",
++                        tag = 3,
++                        call = {
++                            playlist.videos.sortBy { it.addedToPlaylistDateTime }
++                            StatePlaylists.instance.createOrUpdatePlaylist(playlist);
++                            onShown(playlist)
++                        }),
++                    SlideUpMenuItem(
++                        context,
++                        R.drawable.ic_sort,
++                        "Added Date (Newest)",
++                        "",
++                        tag = 4,
++                        call = {
++                            playlist.videos.sortByDescending { it.addedToPlaylistDateTime }
++                            StatePlaylists.instance.createOrUpdatePlaylist(playlist);
++                            onShown(playlist)
++                        }),
++                    SlideUpMenuItem(
++                        context,
++                        R.drawable.ic_sort,
++                        "Release Date (Oldest)",
++                        "",
++                        tag = 5,
++                        call = {
++                            playlist.videos.sortBy { it.datetime }
++                            StatePlaylists.instance.createOrUpdatePlaylist(playlist);
++                            onShown(playlist)
++                        }),
++                    SlideUpMenuItem(
++                        context,
++                        R.drawable.ic_sort,
++                        "Release Date (Newest)",
++                        "",
++                        tag = 6,
++                        call = {
++                            playlist.videos.sortByDescending { it.datetime }
++                            StatePlaylists.instance.createOrUpdatePlaylist(playlist);
++                            onShown(playlist)
++                        })
++                );
++            };
++
+             _taskLoadPlaylist = TaskHandler<String, Playlist>(
+                 StateApp.instance.scopeGetter,
+                 {
+diff --git a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/VideoListEditorView.kt b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/VideoListEditorView.kt
+index 67c7fc20491642486d1ed9028a2ce13908bb6498..8d2643ac5c077e41247ae6c3be8340ca5e0efe02 100644
+--- a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/VideoListEditorView.kt
++++ b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/VideoListEditorView.kt
+@@ -49,11 +49,13 @@ abstract class VideoListEditorView : LinearLayout {
+     protected var _buttonSync: ImageButton;
+     private var _buttonShare: ImageButton;
+     private var _buttonEdit: ImageButton;
++    private var _buttonSort: ImageButton;
+     private var _buttonSearch: ImageButton;
+
+     private var _search: SearchView;
+
+     private var _onShare: (()->Unit)? = null;
++    private var _onSort: (()->Unit)? = null;
+
+     private var _loadedVideos: List<IPlatformVideo>? = null;
+     private var _loadedVideosCanEdit: Boolean = false;
+@@ -76,6 +78,8 @@ abstract class VideoListEditorView : LinearLayout {
+         val buttonPlayAll = findViewById<LinearLayout>(R.id.button_play_all);
+         val buttonShuffle = findViewById<LinearLayout>(R.id.button_shuffle);
+         _buttonEdit = findViewById(R.id.button_edit);
++        _buttonSort = findViewById(R.id.button_sort);
++        _buttonSort.visibility = View.GONE;
+         _downloadButtonContainer = findViewById(R.id.download_button_container);
+         _downloadCompleteBadge = findViewById(R.id.download_complete_badge);
+         _buttonDownload = findViewById(R.id.button_download);
+@@ -142,6 +146,15 @@ abstract class VideoListEditorView : LinearLayout {
+         _buttonShare.visibility = View.VISIBLE;
+     }
+
++    fun setOnSort(onSort: (()-> Unit)? = null) {
++        _onSort = onSort;
++        _buttonSort.setOnClickListener {
++            hideSearchKeyboard();
++            onSort?.invoke();
++        };
++        _buttonSort.visibility = View.VISIBLE;
++    }
++
+     open fun canEdit(): Boolean { return false; }
+     open fun onPlayAllClick() { }
+     open fun onShuffleClick() { }
+diff --git a/app/src/main/java/com/futo/platformplayer/states/StatePlaylists.kt b/app/src/main/java/com/futo/platformplayer/states/StatePlaylists.kt
+index b2deccce25de7a7fa8103f84ec921ecd7ec6444e..c70cedda1a874992e4eb52bc1cf68d5418b72959 100644
+--- a/app/src/main/java/com/futo/platformplayer/states/StatePlaylists.kt
++++ b/app/src/main/java/com/futo/platformplayer/states/StatePlaylists.kt
+@@ -317,7 +317,9 @@ class StatePlaylists {
+                 return false;
+
+
+-            playlist.videos.add(SerializedPlatformVideo.fromVideo(video));
++            val serializedVideo = SerializedPlatformVideo.fromVideo(video);
++            serializedVideo.addedToPlaylistDateTime = OffsetDateTime.now();
++            playlist.videos.add(serializedVideo);
+             playlist.dateUpdate = OffsetDateTime.now();
+             playlistStore.saveAsync(playlist, true);
+             StateDownloads.instance.syncPlaylistExport(playlist.id)
+diff --git a/app/src/main/res/drawable/ic_sort.xml b/app/src/main/res/drawable/ic_sort.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..c67efda7605f0859ba57a67e81aa5591f8783c6d
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_sort.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="48dp"
++    android:height="48dp"
++    android:viewportWidth="48"
++    android:viewportHeight="48">
++  <path
++      android:fillColor="@android:color/white"
++      android:pathData="M6 36h12v-4h-12v4zm0-24v4h36v-4h-36zm0 14h24v-4h-24v4z"/><path d="M0 0h48v48h-48z"/>
++</vector>
+diff --git a/app/src/main/res/layout/fragment_video_list_editor.xml b/app/src/main/res/layout/fragment_video_list_editor.xml
+index 8e445df025c93880fef1f939d0bb3ac43eab433c..a2e8bda0f09579ac55771d51f3b0d5b2c103c163 100644
+--- a/app/src/main/res/layout/fragment_video_list_editor.xml
++++ b/app/src/main/res/layout/fragment_video_list_editor.xml
+@@ -55,6 +55,23 @@
+                             android:scaleType="fitXY" />
+
+
++                        <ImageButton
++                            android:id="@+id/button_sort"
++                            android:layout_width="40dp"
++                            android:layout_height="40dp"
++                            android:contentDescription="@string/cd_button_sort"
++                            android:background="@drawable/background_button_round"
++                            android:gravity="center"
++                            android:layout_marginStart="5dp"
++                            android:layout_marginRight="10dp"
++                            app:layout_constraintRight_toLeftOf="@id/button_edit"
++                            app:layout_constraintTop_toTopOf="@id/button_share"
++                            android:orientation="horizontal"
++                            android:scaleType="fitCenter"
++                            app:srcCompat="@drawable/ic_sort"
++                            android:padding="10dp"
++                            app:tint="@color/white" />
++
+                         <ImageButton
+                             android:id="@+id/button_edit"
+                             android:layout_width="40dp"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index ba99b47c95fea6be1a542c4ab932794307f4efc3..cfbd51dc0e4c81540281ba38974c79d58f1045e2 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1013,6 +1013,7 @@
+     <string name="cd_button_settings">Settings</string>
+     <string name="cd_image_group">Group image</string>
+     <string name="cd_button_edit">Edit</string>
++    <string name="cd_button_sort">Sort</string>
+     <string name="cd_button_download">Download</string>
+     <string name="cd_minimize_close">Close</string>
+     <string name="cd_minimize_pause">Pause</string>
