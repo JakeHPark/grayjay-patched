@@ -7,7 +7,7 @@ Apply these patches in filename order from a Grayjay source checkout with
 | --- | --- |
 | Playlist sorting | [Grayjay PR #2637](https://github.com/futo-org/grayjay-android/pull/2637) |
 | Hide comments, ratings, and chat | [Grayjay PR #3252](https://github.com/futo-org/grayjay-android/pull/3252) |
-| Stop scrolling after ten items | [Original finite-scroll patch](https://github.com/user-attachments/files/26777816/finite-scroll.patch) |
+| Configurable feed item limit | [Original finite-scroll patch](https://github.com/user-attachments/files/26777816/finite-scroll.patch) |
 | Custom download directory | [Grayjay PR #3560](https://github.com/futo-org/grayjay-android/pull/3560) |
 | GitHub release updates | Added in this repository |
 

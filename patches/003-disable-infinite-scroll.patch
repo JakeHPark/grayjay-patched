@@ -1,70 +1,108 @@
-From 8c16151de8a77bc1c74e768ad9ca2da3a43e41b3 Mon Sep 17 00:00:00 2001
+From 7e23c4498876391fcf0069830cc929571e0c4546 Mon Sep 17 00:00:00 2001
 From: Jake Park <me@jakepark.me>
 Date: Tue, 29 Dec 2026 18:03:36 +1100
-Subject: [PATCH] Stop feed pagination and loading footer at ten items
+Subject: [PATCH] Make the feed limit configurable and stop loading at the
+ limit
 
 ---
- .../fragment/mainactivity/main/FeedView.kt    | 26 ++++++++++++++-----
- 1 file changed, 19 insertions(+), 7 deletions(-)
+ .../java/com/futo/platformplayer/Settings.kt  |  3 ++
+ .../fragment/mainactivity/main/FeedView.kt    | 35 ++++++++++++++-----
+ .../platformplayer/views/fields/FieldForm.kt  |  2 ++
+ .../views/fields/StringField.kt               | 20 ++++++++---
+ app/src/main/res/values/strings.xml           |  3 ++
+ 5 files changed, 50 insertions(+), 13 deletions(-)
 
+diff --git a/app/src/main/java/com/futo/platformplayer/Settings.kt b/app/src/main/java/com/futo/platformplayer/Settings.kt
+index 7bd17739acd2fc361f89f44fb76bdb938ed9b588..52c9678ad811b46792ddaa8894da28235940caca 100644
+--- a/app/src/main/java/com/futo/platformplayer/Settings.kt
++++ b/app/src/main/java/com/futo/platformplayer/Settings.kt
+@@ -1087,6 +1087,9 @@ class Settings : FragmentedStorageFileJson() {
+     var other = Other();
+     @Serializable
+     class Other {
++        @FormField(R.string.feed_item_limit, FieldForm.NONNEGATIVE_INT, R.string.feed_item_limit_description, 1)
++        var feedItemLimit: Int = 10;
++
+         @AdvancedField
+         @FormField(R.string.playlist_delete_confirmation, FieldForm.TOGGLE, R.string.playlist_delete_confirmation_description, 2)
+         var playlistDeleteConfirmation: Boolean = true;
 diff --git a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/FeedView.kt b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/FeedView.kt
-index d0df0d9e856ae1d15d8d198e5cadbd97d023ad75..85938fd7819f9968ed952c1c4ed8924b77c8011a 100644
+index d0df0d9e856ae1d15d8d198e5cadbd97d023ad75..8e1c08e6edb958db9d05fcdc612857ab0af8195c 100644
 --- a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/FeedView.kt
 +++ b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/FeedView.kt
-@@ -155,13 +155,15 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+@@ -56,6 +56,7 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+     protected val _bottomContentView: LinearLayout;
+
+     private var _loading: Boolean = false;
++    private val feedLimitReached: Boolean get() = recyclerData.results.size >= recyclerData.feedItemLimit;
+
+     private val _pagerLock = Object();
+     private var _cache: ItemCache<TResult>? = null;
+@@ -155,13 +156,15 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
              setLoading(false);
 
              val posBefore = recyclerData.results.size;
 -            val filteredResults = filterResults(results);
-+            val remaining = (MAX_RESULTS - posBefore).coerceAtLeast(0);
++            val remaining = (recyclerData.feedItemLimit - posBefore).coerceAtLeast(0);
 +            val filteredResults = filterResults(results).take(remaining);
              recyclerData.results.addAll(filteredResults);
              recyclerData.resultsUnfiltered.addAll(results);
              recyclerData.adapter.notifyItemRangeInserted(recyclerData.adapter.childToParentPosition(posBefore), filteredResults.size);
 -            if(pager.hasMorePages())
-+            if (recyclerData.results.size < MAX_RESULTS && pager.hasMorePages())
++            if (!feedLimitReached && pager.hasMorePages())
                  ensureEnoughContentVisible(filteredResults)
          }.exception<Throwable> {
 +            setLoading(false);
              Logger.w(TAG, "Failed to load next page.", it);
              UIDialogs.showGeneralRetryErrorDialog(context, context.getString(R.string.failed_to_load_next_page), it, {
                  loadNextPage();
-@@ -182,7 +184,8 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+@@ -182,7 +185,8 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
                  val firstVisibleItem = recyclerData.layoutManager.findFirstVisibleItemPosition()
                  //Logger.i(TAG, "onScrolled loadNextPage(): firstVisibleItem=$firstVisibleItem visibleItemCount=$visibleItemCount visibleThreshold=$visibleThreshold recyclerData.results.size=${recyclerData.results.size}")
 
 -                if (!_loading && firstVisibleItem + visibleItemCount + visibleThreshold >= recyclerData.results.size) {
-+                if (!_loading && recyclerData.results.size < MAX_RESULTS &&
++                if (!_loading && !feedLimitReached &&
 +                    firstVisibleItem + visibleItemCount + visibleThreshold >= recyclerData.results.size) {
                      loadNextPage();
                  }
              }
-@@ -197,6 +200,7 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+@@ -197,6 +201,7 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
 
      private fun ensureEnoughContentVisible(filteredResults: List<TConverted>) {
          _recyclerResults.post {
-+            if (recyclerData.results.size >= MAX_RESULTS) return@post
++            if (feedLimitReached) return@post
              val canScroll = _recyclerResults.canScrollVertically(1)
              Logger.i(
                  TAG,
-@@ -214,7 +218,10 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+@@ -214,7 +219,10 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
                              )];
 
                              withContext(Dispatchers.Main) {
 -                                setLoading(true);
 +                                if (automaticNextPageCounterSaved == _automaticNextPageCounter &&
-+                                    recyclerData.results.size < MAX_RESULTS) {
++                                    !feedLimitReached) {
 +                                    setLoading(true);
 +                                }
                              }
                              delay(backoff.toLong());
                              if (automaticNextPageCounterSaved == _automaticNextPageCounter) {
-@@ -464,14 +471,14 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+@@ -397,7 +405,8 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+         _cache = cache
+         recyclerData.results.clear();
+         val results = cache.cachePager.getResults();
+-        val resultsFiltered = filterResults(results);
++        recyclerData.feedItemLimit = configuredFeedItemLimit();
++        val resultsFiltered = filterResults(results).take(recyclerData.feedItemLimit);
+         recyclerData.results.addAll(resultsFiltered);
+         recyclerData.adapter.notifyDataSetChanged();
+         //insertPagerResults(_cache!!.cachePager.getResults(), false);
+@@ -464,14 +473,15 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
          recyclerData.results.clear();
          recyclerData.resultsUnfiltered.clear();
          val toAdd = pager.getResults();
 -        val filteredResults = filterResults(toAdd);
-+        val filteredResults = filterResults(toAdd).take(MAX_RESULTS);
++        recyclerData.feedItemLimit = configuredFeedItemLimit();
++        val filteredResults = filterResults(toAdd).take(recyclerData.feedItemLimit);
          recyclerData.results.addAll(filteredResults);
          //insertPagerResults(toAdd, true);
          recyclerData.resultsUnfiltered.addAll(toAdd);
@@ -72,15 +110,15 @@ index d0df0d9e856ae1d15d8d198e5cadbd97d023ad75..85938fd7819f9968ed952c1c4ed8924b
          recyclerData.loadedFeedStyle = feedStyle;
          setLoading(false)
 -        if(pager.hasMorePages())
-+        if (recyclerData.results.size < MAX_RESULTS && pager.hasMorePages())
++        if (!feedLimitReached && pager.hasMorePages())
              ensureEnoughContentVisible(filteredResults)
      }
 
-@@ -505,11 +512,15 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+@@ -505,11 +515,15 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
      private fun loadNextPage() {
          synchronized(_pagerLock) {
              val pager: TPager = recyclerData.pager ?: return;
-+            if (recyclerData.results.size >= MAX_RESULTS) {
++            if (feedLimitReached) {
 +                if (_loading) setLoading(false);
 +                return;
 +            }
@@ -93,11 +131,114 @@ index d0df0d9e856ae1d15d8d198e5cadbd97d023ad75..85938fd7819f9968ed952c1c4ed8924b
                  _lastNextPage = true;
                  setLoading(true);
                  _nextPageHandler.run(pager);
-@@ -529,6 +540,7 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+@@ -529,6 +543,8 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
 
      companion object {
          private const val TAG = "FeedView";
-+        private const val MAX_RESULTS = 10;
++        private fun configuredFeedItemLimit(): Int =
++            Settings.instance.other.feedItemLimit.takeIf { it > 0 } ?: Int.MAX_VALUE;
      }
 
      abstract class ItemCache<TResult>(val cachePager: IPager<TResult>) {
+@@ -545,6 +561,7 @@ abstract class FeedView<TFragment, TResult, TConverted, TPager, TViewHolder> : L
+         var parentPager: TPager? = null,
+         var loadedFeedStyle: FeedStyle = FeedStyle.UNKNOWN,
+         var lastLoad: OffsetDateTime = OffsetDateTime.MIN,
+-        var lastClients: List<IPlatformClient>? = null
++        var lastClients: List<IPlatformClient>? = null,
++        var feedItemLimit: Int = Int.MAX_VALUE
+     ) where TViewHolder : RecyclerView.ViewHolder, TPager : IPager<TResult>, TAdapter : RecyclerView.Adapter<TViewHolder>, TLayoutManager : LayoutManager
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/futo/platformplayer/views/fields/FieldForm.kt b/app/src/main/java/com/futo/platformplayer/views/fields/FieldForm.kt
+index c2a66a23cf7907dbc2adae001c95e4b5ab3e382b..ba06c4ee1f5fe1d7fadb226f112057cf5a9977ab 100644
+--- a/app/src/main/java/com/futo/platformplayer/views/fields/FieldForm.kt
++++ b/app/src/main/java/com/futo/platformplayer/views/fields/FieldForm.kt
+@@ -252,6 +252,7 @@ class FieldForm : LinearLayout {
+         const val GROUP = "group";
+         const val READONLYTEXT = "readonlytext";
+         const val TOGGLE = "toggle";
++        const val NONNEGATIVE_INT = "nonnegative_int";
+         const val BUTTON = "button";
+
+         private val _json = Json;
+@@ -337,6 +338,7 @@ class FieldForm : LinearLayout {
+                     GROUP -> GroupField(context).fromField(obj, prop.first.javaField!!, prop.second);
+                     DROPDOWN -> DropdownField(context).fromField(obj, prop.first.javaField!!, prop.second, advanced);
+                     TOGGLE -> ToggleField(context).fromField(obj, prop.first.javaField!!, prop.second, advanced);
++                    NONNEGATIVE_INT -> StringField(context).fromField(obj, prop.first.javaField!!, prop.second, advanced);
+                     READONLYTEXT -> ReadOnlyTextField(context).fromField(obj, prop.first.javaField!!, prop.second);
+                     else -> throw java.lang.IllegalStateException("Unknown field type ${prop.second.type} for ${prop.second.title}")
+                 }
+diff --git a/app/src/main/java/com/futo/platformplayer/views/fields/StringField.kt b/app/src/main/java/com/futo/platformplayer/views/fields/StringField.kt
+index 207378982f3b7e49a33966f8784896fc941344b9..d694bc24f3395e6c21c940bdae413df6f940c40c 100644
+--- a/app/src/main/java/com/futo/platformplayer/views/fields/StringField.kt
++++ b/app/src/main/java/com/futo/platformplayer/views/fields/StringField.kt
+@@ -1,6 +1,7 @@
+ package com.futo.platformplayer.views.fields
+
+ import android.content.Context
++import android.text.InputType
+ import android.util.AttributeSet
+ import android.view.View
+ import android.widget.EditText
+@@ -21,8 +22,13 @@ class StringField(context: Context, attrs: AttributeSet? = null) : LinearLayout(
+     private var invalidPattern = false;
+     private val error: TextView;
+
++    private val isNonnegativeInt: Boolean get() = descriptor?.type == FieldForm.NONNEGATIVE_INT;
++    private fun toNonnegativeInt(text: String): Int? = text.toIntOrNull()?.takeIf { it >= 0 };
++
+     val validationWarning: String get() = error.text.toString();
+-    val isValid: Boolean get() = !invalidPattern && (pattern?.matches(value.toString()) ?: true);
++    val isValid: Boolean get() =
++        if (isNonnegativeInt) toNonnegativeInt(input.text.toString()) != null
++        else !invalidPattern && (pattern?.matches(value.toString()) ?: true);
+
+     override var descriptor: FormField? = null;
+     override var obj: Any? = null
+@@ -45,7 +51,7 @@ class StringField(context: Context, attrs: AttributeSet? = null) : LinearLayout(
+         input.addTextChangedListener {
+             val previous = lastValue;
+             lastValue = it.toString();
+-            error.isVisible = lastValue.isNotEmpty() && !isValid;
++            error.isVisible = (isNonnegativeInt || lastValue.isNotEmpty()) && !isValid;
+             if (previous != lastValue) onChanged.emit(this, lastValue, previous);
+         };
+     }
+@@ -67,13 +73,19 @@ class StringField(context: Context, attrs: AttributeSet? = null) : LinearLayout(
+         this.field = field;
+         descriptor = formField ?: field.getAnnotation(FormField::class.java);
+         isAdvanced = advanced;
++        if (isNonnegativeInt) input.inputType = InputType.TYPE_CLASS_NUMBER;
+         return withValue(descriptor?.let { context.getString(it.title) } ?: field.name,
+             descriptor?.subtitle?.takeIf { it != -1 }?.let { context.getString(it) },
+-            field.get(obj)?.toString().orEmpty());
++            field.get(obj)?.toString().orEmpty(),
++            regexWarning = if (isNonnegativeInt) context.getString(R.string.whole_number_required) else null);
+     }
+
+     override fun setField() {
+-        field?.set(obj, value);
++        if (isNonnegativeInt) {
++            toNonnegativeInt(input.text.toString())?.let { field?.setInt(obj, it) };
++        } else {
++            field?.set(obj, value);
++        }
+     }
+
+     override fun setValue(value: Any) {
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 72b5407aa5d75479d9cb4129a10fa754a65ec23d..52a7bed7ac0e3e638621da7cdc9941315b45a93e 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -372,6 +372,9 @@
+     <string name="import_data_description">Select a file to import, support various files (alternative to opening directly)</string>
+     <string name="external_storage">External Storage</string>
+     <string name="feed_style">Feed Style</string>
++    <string name="feed_item_limit">Feed item limit</string>
++    <string name="feed_item_limit_description">Enter 0 for infinite scroll. Refresh the feed to apply changes.</string>
++    <string name="whole_number_required">Enter a whole number from 0 to 2,147,483,647.</string>
+     <string name="language">Language</string>
+     <string name="app_language">App Language</string>
+     <string name="may_require_restart">May require restart</string>

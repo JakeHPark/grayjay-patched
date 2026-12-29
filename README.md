@@ -22,6 +22,12 @@ repository's latest release and download the APK for their own flavor and your
 device's preferred supported architecture. The workflow keeps using the same
 signing key, and Android handles installation.
 
+## Feed item limit
+
+Open **Settings → Other → Feed item limit**. The default is 10 items. Enter 0
+for infinite scroll, or enter a positive number to set your own limit. Refresh
+the feed after changing the setting.
+
 ## Build workflow
 
 [Build and Release Grayjay APK][workflow] checks upstream `master` every 30
