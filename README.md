@@ -13,7 +13,7 @@ by their respective upstream licenses.
 Install an APK from the [latest release][latest]. For Grayjay Unstable, choose
 `app-unstable-<architecture>-debug.apk`, or
 `app-unstable-universal-debug.apk` if you are unsure of your device's architecture.
-Use the same Grayjay flavor you already have installed to keep your data and
+Use the same Grayjay flavour you already have installed to keep your data and
 settings.
 
 ## Included patches
@@ -41,8 +41,7 @@ settings.
   relink missing files. **Export folder** controls where exported copies
   are saved.
   [Download folder patch](patches/004-change-download-directory.patch)
-- **Updates from GitHub.** Install the first release with the GitHub updater
-  manually. Once automatic updates are enabled, the stable and unstable
+- **Updates from GitHub.** If automatic updates are enabled, the stable and unstable
   builds check this repo's latest release and download the APK for the
   installed flavor and device architecture. The workflow uses the same
   signing key across builds so Android can install updates in place.
