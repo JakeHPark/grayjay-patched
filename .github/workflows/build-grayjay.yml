@@ -17,6 +17,7 @@ jobs:
     outputs:
       should_build: ${{ steps.plan.outputs.should_build }}
       upstream_sha: ${{ steps.plan.outputs.upstream_sha }}
+      previous_upstream_sha: ${{ steps.plan.outputs.previous_upstream_sha }}
       build_key: ${{ steps.plan.outputs.build_key }}
       version: ${{ steps.plan.outputs.version }}
     steps:
@@ -35,11 +36,13 @@ jobs:
           status="$(curl --silent --show-error --location --retry 3 --output "$manifest" \
             --write-out '%{http_code}' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/update.json")"
 
+          previous_sha=""
           case "$status" in
             200)
               version="$(jq -er '.versionCode | select(type == "number" and . >= 10000 and . < 2100000000 and floor == .)' "$manifest")"
-              if jq -e --arg sha "$sha" --arg key "$key" \
-                '.upstreamSha == $sha and .buildKey == $key' "$manifest" >/dev/null; then
+              previous_sha="$(jq -er '.upstreamSha | select(type == "string" and test("^[0-9a-f]{40}$"))' "$manifest")"
+              if [[ "$sha" == "$previous_sha" ]] &&
+                jq -e --arg key "$key" '.buildKey == $key' "$manifest" >/dev/null; then
                 echo "should_build=false" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
@@ -52,6 +55,7 @@ jobs:
           {
             echo "should_build=true"
             echo "upstream_sha=$sha"
+            echo "previous_upstream_sha=$previous_sha"
             echo "build_key=$key"
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
@@ -173,10 +177,11 @@ jobs:
           ./gradlew --no-daemon \
             -I "${{ github.workspace }}/force-debug-signing.init.gradle" \
             -PgrayjayPatchedVersionCode="$version" :app:assembleDebug
-      - name: Collect APKs and write the update manifest
+      - name: Collect APKs and write the update manifest and changelog
         shell: bash
         env:
           UPSTREAM_SHA: ${{ needs.check-upstream.outputs.upstream_sha }}
+          PREVIOUS_UPSTREAM_SHA: ${{ needs.check-upstream.outputs.previous_upstream_sha }}
           BUILD_KEY: ${{ needs.check-upstream.outputs.build_key }}
           UPDATE_VERSION: ${{ needs.check-upstream.outputs.version }}
         run: |
@@ -193,14 +198,20 @@ jobs:
           jq -n --argjson version "$UPDATE_VERSION" --arg sha "$UPSTREAM_SHA" --arg key "$BUILD_KEY" \
             '{versionCode: $version, upstreamSha: $sha, buildKey: $key}' > dist/update.json
 
-          cat > dist/changelog.txt <<EOF
-          Grayjay Patched build $UPDATE_VERSION
-          Upstream commit: $UPSTREAM_SHA
-          Upstream changes: $UPSTREAM_REPO/-/commit/$UPSTREAM_SHA
-
-          Patches: playlist sorting, options to hide comments and ratings and chat,
-          configurable feed limit, custom download directory, and GitHub release updates.
-          EOF
+          {
+            printf 'Grayjay Patched build %s\n\n' "$UPDATE_VERSION"
+            if [[ "$PREVIOUS_UPSTREAM_SHA" == "$UPSTREAM_SHA" ]]; then
+              printf 'No new upstream commits.\n'
+            elif [[ -n "$PREVIOUS_UPSTREAM_SHA" ]] &&
+              git -C grayjay cat-file -e "$PREVIOUS_UPSTREAM_SHA^{commit}" 2>/dev/null; then
+              printf 'Upstream changes: %s/-/compare/%s...%s\n\n' \
+                "$UPSTREAM_REPO" "$PREVIOUS_UPSTREAM_SHA" "$UPSTREAM_SHA"
+              git -C grayjay log --topo-order --format='- %h %s' "$PREVIOUS_UPSTREAM_SHA..$UPSTREAM_SHA" --
+            else
+              printf 'Upstream commit: %s/-/commit/%s\n\n' "$UPSTREAM_REPO" "$UPSTREAM_SHA"
+              git -C grayjay log -1 --format='- %h %s' "$UPSTREAM_SHA" --
+            fi
+          } > dist/changelog.txt
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
