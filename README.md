@@ -15,8 +15,6 @@ by their respective upstream licenses.
 Install an APK from the [latest release][latest]. For Grayjay Unstable, choose
 `app-unstable-<architecture>-debug.apk`, or
 `app-unstable-universal-debug.apk` if you are unsure of your device's architecture.
-Use the same Grayjay flavour you already have installed to keep your data and
-settings.
 
 ## Included patches
 
