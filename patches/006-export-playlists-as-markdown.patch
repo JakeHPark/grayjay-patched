@@ -1,0 +1,278 @@
+From 73aecab700c8440e89cb84ec0162e8ffb475cee4 Mon Sep 17 00:00:00 2001
+From: Jake Park <me@jakepark.me>
+Date: Wed, 30 Dec 2026 19:45:37 +1100
+Subject: [PATCH] Export playlists as Markdown
+
+---
+ .../mainactivity/main/PlaylistFragment.kt     | 39 +++++++++
+ .../platformplayer/models/PlaylistMarkdown.kt | 79 +++++++++++++++++++
+ .../futo/platformplayer/states/StateApp.kt    |  5 +-
+ app/src/main/res/values/strings.xml           |  4 +
+ .../platformplayer/PlaylistMarkdownTests.kt   | 59 ++++++++++++++
+ 5 files changed, 185 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/main/java/com/futo/platformplayer/models/PlaylistMarkdown.kt
+ create mode 100644 app/src/test/java/com/futo/platformplayer/PlaylistMarkdownTests.kt
+
+diff --git a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/PlaylistFragment.kt b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/PlaylistFragment.kt
+index 46ab37a..a204298 100644
+--- a/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/PlaylistFragment.kt
++++ b/app/src/main/java/com/futo/platformplayer/fragment/mainactivity/main/PlaylistFragment.kt
+@@ -15,10 +15,12 @@ import com.futo.platformplayer.api.media.models.video.IPlatformVideo
+ import com.futo.platformplayer.api.media.models.video.SerializedPlatformVideo
+ import com.futo.platformplayer.constructs.TaskHandler
+ import com.futo.platformplayer.downloads.ExportType
++import com.futo.platformplayer.downloads.PlaylistExportFormat
+ import com.futo.platformplayer.downloads.VideoDownload
+ import com.futo.platformplayer.fragment.mainactivity.topbar.NavigationTopBarFragment
+ import com.futo.platformplayer.logging.Logger
+ import com.futo.platformplayer.models.Playlist
++import com.futo.platformplayer.models.PlaylistMarkdown
+ import com.futo.platformplayer.states.StateApp
+ import com.futo.platformplayer.states.StateDownloads
+ import com.futo.platformplayer.states.StatePlatform
+@@ -27,8 +29,10 @@ import com.futo.platformplayer.states.StatePlaylists
+ import com.futo.platformplayer.views.overlays.slideup.SlideUpMenuItem
+ import com.futo.platformplayer.views.overlays.slideup.SlideUpMenuOverlay
+ import com.futo.platformplayer.views.overlays.slideup.SlideUpMenuTextInput
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
+ 
+ class PlaylistFragment : MainFragment() {
+     override val isMainView : Boolean = true;
+@@ -169,6 +173,13 @@ class PlaylistFragment : MainFragment() {
+                                 .setText(reconstruction)
+                                 .intent);
+                         }),
++                    SlideUpMenuItem(
++                        context,
++                        R.drawable.ic_export,
++                        context.getString(R.string.playlist_export_markdown),
++                        context.getString(R.string.playlist_export_markdown_description),
++                        tag = 3,
++                        call = { exportMarkdown(playlist) }),
+                     SlideUpMenuItem(
+                         context,
+                         R.drawable.ic_move_up,
+@@ -296,6 +307,34 @@ class PlaylistFragment : MainFragment() {
+             UIDialogs.toast("Playlist copied")
+         }
+ 
++        private fun exportMarkdown(playlist: Playlist) {
++            val activity = StateApp.instance.contextOrNull as? IWithResultLauncher ?: return
++            val scope = StateApp.instance.scopeOrNull ?: return
++            val name = playlist.name
++            val videos = playlist.videos.toList()
++            val filename = PlaylistExportFormat.directoryName(name) + ".md"
++            val resolver = context.contentResolver
++
++            StateApp.instance.requestFileCreateAccess(activity, null, "text/markdown", filename) { file ->
++                val uri = file?.uri ?: return@requestFileCreateAccess
++                scope.launch(Dispatchers.IO) {
++                    try {
++                        val entries = videos.map { video ->
++                            PlaylistMarkdown.Entry(video.name, video.url, video.author.name, video.author.url, video.id.platform)
++                        }
++                        val stream = resolver.openOutputStream(uri) ?: error("Unable to open $uri")
++                        stream.bufferedWriter(Charsets.UTF_8).use { it.write(PlaylistMarkdown.render(name, entries)) }
++                        withContext(Dispatchers.Main) { UIDialogs.toast(context.getString(R.string.playlist_markdown_saved)) }
++                    } catch (e: CancellationException) {
++                        throw e
++                    } catch (e: Exception) {
++                        Logger.e("PlaylistMarkdown", "Failed to save playlist", e)
++                        withContext(Dispatchers.Main) { UIDialogs.toast(context.getString(R.string.playlist_markdown_save_failed)) }
++                    }
++                }
++            }
++        }
++
+         fun onShown(parameter: Any?) {
+             _taskLoadPlaylist.cancel()
+ 
+diff --git a/app/src/main/java/com/futo/platformplayer/models/PlaylistMarkdown.kt b/app/src/main/java/com/futo/platformplayer/models/PlaylistMarkdown.kt
+new file mode 100644
+index 0000000..0220101
+--- /dev/null
++++ b/app/src/main/java/com/futo/platformplayer/models/PlaylistMarkdown.kt
+@@ -0,0 +1,79 @@
++package com.futo.platformplayer.models
++
++import java.net.URI
++import java.net.URISyntaxException
++import java.util.Locale
++
++internal object PlaylistMarkdown {
++    data class Entry(
++        val title: String,
++        val url: String,
++        val channel: String,
++        val channelUrl: String,
++        val platform: String
++    )
++
++    private val youtubeId = Regex("[A-Za-z0-9_-]{11}")
++    private val markup = Regex("""[\\\[\]*_`~#<>&]""")
++
++    fun render(name: String, entries: List<Entry>): String = buildString {
++        appendLine("# " + escape(name.ifBlank { "Playlist" }))
++        val youtubeIds = entries.mapNotNull { youtubeVideoId(it.url) }
++        if (youtubeIds.size > 1) {
++            appendLine()
++            appendLine("[Playlist on YouTube](https://www.youtube.com/watch_videos?video_ids=" +
++                youtubeIds.joinToString(",") + ")")
++        }
++
++        if (entries.isNotEmpty()) appendLine()
++        for (entry in entries) {
++            append("- " + link(entry.title.ifBlank { "Untitled video" }, entry.url))
++            if (entry.channel.isNotBlank()) {
++                append("—from " + link(entry.channel, entry.channelUrl))
++            }
++            val platform = if (youtubeVideoId(entry.url) != null || entry.platform.equals("YouTube", true)) {
++                "YouTube"
++            } else {
++                entry.platform
++            }
++            if (platform.isNotBlank()) append(" on " + escape(platform))
++            appendLine()
++        }
++    }
++
++    private fun escape(value: String): String =
++        markup.replace(value.replace('\r', ' ').replace('\n', ' ')) { "\\" + it.value }
++
++    private fun link(label: String, url: String): String {
++        val text = escape(label)
++        val target = webUri(url)?.toASCIIString() ?: return text
++        return "[$text](" + target.replace("(", "%28").replace(")", "%29") + ")"
++    }
++
++    private fun webUri(url: String): URI? {
++        val uri = try {
++            URI(url.trim().replace(" ", "%20"))
++        } catch (_: URISyntaxException) {
++            return null
++        }
++        return uri.takeIf { it.host != null && (it.scheme.equals("https", true) || it.scheme.equals("http", true)) }
++    }
++
++    private fun youtubeVideoId(url: String): String? {
++        val uri = webUri(url) ?: return null
++        val host = uri.host.lowercase(Locale.ROOT)
++        val path = uri.path.trim('/').split('/')
++        val id = when {
++            host == "youtu.be" -> path.singleOrNull()
++            host == "youtube.com" || host.endsWith(".youtube.com") ||
++                host == "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com") -> when {
++                    path == listOf("watch") -> uri.rawQuery?.split('&')
++                        ?.firstOrNull { it.startsWith("v=") }?.substring(2)
++                    path.size == 2 && path[0] in listOf("shorts", "live", "embed", "v") -> path[1]
++                    else -> null
++                }
++            else -> null
++        }
++        return id?.takeIf(youtubeId::matches)
++    }
++}
+diff --git a/app/src/main/java/com/futo/platformplayer/states/StateApp.kt b/app/src/main/java/com/futo/platformplayer/states/StateApp.kt
+index a30ff90..dcfea30 100644
+--- a/app/src/main/java/com/futo/platformplayer/states/StateApp.kt
++++ b/app/src/main/java/com/futo/platformplayer/states/StateApp.kt
+@@ -374,9 +374,12 @@ class StateApp {
+             };
+         }
+     }
+-    fun requestFileCreateAccess(activity: IWithResultLauncher, path: Uri?, contentType: String, handle: (DocumentFile?)->Unit) {
++    fun requestFileCreateAccess(activity: IWithResultLauncher, path: Uri?, contentType: String,
++                                suggestedName: String? = null, handle: (DocumentFile?)->Unit) {
+         if(activity is Context) {
+             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT);
++            if (suggestedName != null)
++                intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
+             if(path != null)
+                 intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, path);
+             intent.flags = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index b1229e9..731f6d8 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -758,6 +758,10 @@
+     <string name="subscriptions_imported">subscriptions imported.</string>
+     <string name="edit_playlist">Edit playlist</string>
+     <string name="share_as_text">Share as Text</string>
++    <string name="playlist_export_markdown">Export as Markdown</string>
++    <string name="playlist_export_markdown_description">Save a Markdown file with video and channel links</string>
++    <string name="playlist_markdown_saved">Markdown playlist saved</string>
++    <string name="playlist_markdown_save_failed">Unable to save Markdown playlist</string>
+     <string name="share_as_a_list_of_video_urls">Share as a list of video urls</string>
+     <string name="share_as_import">Share as Import</string>
+     <string name="share_as_a_import_file_for_grayjay">Share as a import file for Grayjay</string>
+diff --git a/app/src/test/java/com/futo/platformplayer/PlaylistMarkdownTests.kt b/app/src/test/java/com/futo/platformplayer/PlaylistMarkdownTests.kt
+new file mode 100644
+index 0000000..d4ffebd
+--- /dev/null
++++ b/app/src/test/java/com/futo/platformplayer/PlaylistMarkdownTests.kt
+@@ -0,0 +1,59 @@
++package com.futo.platformplayer
++
++import com.futo.platformplayer.models.PlaylistMarkdown
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Test
++
++class PlaylistMarkdownTests {
++    @Test
++    fun buildsYouTubePlaylistInExportOrder() {
++        val entries = listOf(
++            PlaylistMarkdown.Entry("First", "https://www.youtube.com/watch?t=10&v=NWrs5sGun-Y",
++                "First Channel", "https://www.youtube.com/@first", "Youtube"),
++            PlaylistMarkdown.Entry("Different source", "https://example.org/video",
++                "Another Channel", "https://example.org/channel", "PeerTube"),
++            PlaylistMarkdown.Entry("Second", "https://youtu.be/W8a4sUabCUo",
++                "Second Channel", "https://www.youtube.com/@second", "YouTube"),
++            PlaylistMarkdown.Entry("Third", "https://www.youtube.com/shorts/7YDkrJaiCrw",
++                "Third Channel", "https://www.youtube.com/@third", "YouTube")
++        )
++
++        assertEquals(
++            """
++            # Watch later
++
++            [Playlist on YouTube](https://www.youtube.com/watch_videos?video_ids=NWrs5sGun-Y,W8a4sUabCUo,7YDkrJaiCrw)
++
++            - [First](https://www.youtube.com/watch?t=10&v=NWrs5sGun-Y)—from [First Channel](https://www.youtube.com/@first) on YouTube
++            - [Different source](https://example.org/video)—from [Another Channel](https://example.org/channel) on PeerTube
++            - [Second](https://youtu.be/W8a4sUabCUo)—from [Second Channel](https://www.youtube.com/@second) on YouTube
++            - [Third](https://www.youtube.com/shorts/7YDkrJaiCrw)—from [Third Channel](https://www.youtube.com/@third) on YouTube
++            """.trimIndent() + "\n",
++            PlaylistMarkdown.render("Watch later", entries)
++        )
++    }
++
++    @Test
++    fun omitsYouTubePlaylistForOneVideoAndIgnoresOtherHosts() {
++        val entries = listOf(
++            PlaylistMarkdown.Entry("Video", "https://youtu.be/NWrs5sGun-Y", "", "", "YouTube"),
++            PlaylistMarkdown.Entry("Other", "https://youtube.com.example.org/watch?v=W8a4sUabCUo",
++                "", "", "Other")
++        )
++        assertFalse(PlaylistMarkdown.render("Playlist", entries).contains("watch_videos?"))
++    }
++
++    @Test
++    fun escapesMarkupAndKeepsMissingOrUnsafeLinksAsText() {
++        val entries = listOf(PlaylistMarkdown.Entry(
++            "Video [1]\nSecond line", "https://example.org/title_(video)",
++            "Channel *name*", "javascript:alert(1)", "Example"
++        ))
++        assertEquals(
++            "# Mix \\#1\n\n- [Video \\[1\\] Second line](https://example.org/title_%28video%29)" +
++                "—from Channel \\*name\\* on Example\n",
++            PlaylistMarkdown.render("Mix #1", entries)
++        )
++    }
++}
+-- 
+2.56.1
+

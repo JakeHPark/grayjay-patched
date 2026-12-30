@@ -2,7 +2,7 @@
 
 Grayjay so far is the least crappy Android app for YouTube. Everything else sucks when dealing with and downloading playlists, which is what I primarily use it for. So I patched it a little to my liking.
 
-![Screenshot](https://raw.githubusercontent.com/JakeHPark/grayjay-patched/refs/heads/main/Screenshot.jpg)
+<a href="Screenshot.jpg"><img src="Screenshot.jpg" width="280" alt="Grayjay Patched screenshot"></a>
 
 ## License
 
@@ -48,6 +48,11 @@ settings.
   installed flavor and device architecture. The workflow uses the same
   signing key across builds so Android can install updates in place.
   [GitHub updater patch](patches/005-github-release-updates.patch)
+
+- **Markdown playlist export.** Open a playlist and choose **Share → Export as
+  Markdown** to save a `.md` file with video and channel links in playlist order.
+  Playlists with multiple YouTube videos also include a combined YouTube link.
+  [Markdown export patch](patches/006-export-playlists-as-markdown.patch)
 
 ## Build workflow
 
