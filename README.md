@@ -10,7 +10,7 @@ The original workflow and documentation in this repository are licensed under
 the [MIT License](LICENSE). Grayjay builds and third-party patches are covered
 by their respective upstream licenses.
 
-## Installation and updates
+## Installation
 
 Install an APK from the [latest release][latest]. For Grayjay Unstable, choose
 `app-unstable-<architecture>-debug.apk`, or
